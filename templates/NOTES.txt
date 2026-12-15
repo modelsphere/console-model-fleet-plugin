@@ -14,4 +14,8 @@ ModelSphere console-inference-fleets ({{ .Chart.Version }}) installed in namespa
 - Least-privilege RBAC active: `inferenceFleets.rbac.allowNamespaceCleanup=false` (default).
   Deleting a ModelFleet removes its member workloads and ModelFleet CR while retaining empty member namespaces.
   Set `--set inferenceFleets.rbac.allowNamespaceCleanup=true` only if you want fleetd to delete empty managed member namespaces.
+  {{- if .Release.IsUpgrade }}
+  If upgrading from <= 0.3.1 where `allowNamespaceCleanup` defaulted to `true`, live `helm upgrade` automatically scopes revocation to pre-existing `{{ include "fleetd.memberClusterRole" . }}-*` grants. For `helm template` / GitOps upgrades, remove any remaining legacy grants manually:
+    kubectl get clusterrolebinding,clusterrole -o name | grep '{{ include "fleetd.memberClusterRole" . }}-' | xargs -r kubectl delete
+  {{- end }}
 {{- end }}
