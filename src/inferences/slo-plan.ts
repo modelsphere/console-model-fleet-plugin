@@ -2,13 +2,15 @@ import { gpuProductsOf } from "@swiss/lib/affinity";
 import { api, deployApi, type Plan, type PlanRequest, type ReleaseObjects, type SLOConfig, type SLOEdit } from "@swiss/lib/api";
 import { extraSpec, record, replicaSpec } from "../replicaBounds";
 import { mergeValues, valuesYaml, type Values } from "./override-yaml";
-import { samePlanBaseline } from "./plan-composition";
+import { matchesUpgradeDiff, samePlanBaseline } from "./plan-composition";
 import { planValues } from "./recovery";
 
 const fields = ["minimumDeployment", "maximumDeployment", "priority", "ttft", "otps"] as const;
 
 export function liveSLO(objects: ReleaseObjects): SLOConfig | undefined {
-  const object = objects.objects.find(o => o.ref.kind === "LLMSLORequirement");
+  const requirements = objects.objects.filter(o => o.ref.kind === "LLMSLORequirement");
+  if (requirements.length > 1) throw new Error("Multiple SLO requirements found for this release.");
+  const [object] = requirements;
   if (object?.error) throw new Error(object.error);
   const spec = object?.live?.spec;
   if (!spec) return;
@@ -59,6 +61,23 @@ function withSpec(plan: Plan, spec: Values): Plan {
 }
 
 export function upgradeSLO(plan: Plan, live?: SLOConfig) {
+  // Older plans may set the mode and limits only in edit YAML. Lift just
+  // these controls into the form so the old edit layer cannot win on submit.
+  const keys = ["enabled", "minReplicas", "maxReplicas"];
+  if (keys.some(key => Object.hasOwn(record(plan.layers.edit?.scaler), key))) {
+    const layers = structuredClone(plan.layers);
+    const form = layers.form ??= {};
+    const scaler = record(form.scaler);
+    const edits = record(layers.edit.scaler);
+    for (const key of keys) {
+      if (Object.hasOwn(edits, key)) scaler[key] = edits[key];
+      delete edits[key];
+    }
+    form.scaler = scaler;
+    if (!Object.keys(edits).length) delete layers.edit.scaler;
+    if (!Object.keys(layers.edit).length) delete layers.edit;
+    plan = { ...plan, layers };
+  }
   if (!live?.found && (!plan.layers.edit?.sloRequirement || record(planValues(plan).sloRequirement).enabled === false))
     return plan;
   return withSpec(plan, managedSpec(plan, live));
@@ -69,6 +88,8 @@ export async function readSLO(namespace: string, release: string) {
   const [plan, objects] = await Promise.all([
     api.releasePlan(namespace, release), api.objects(namespace, release),
   ]);
+  if (plan.release.namespace !== namespace || plan.release.name !== release)
+    throw new Error("Release changed. Reopen the SLO editor.");
   const live = liveSLO(objects) ?? await deployApi.slo(namespace, release);
   const config: SLOConfig = { ...live, ...managedSpec(plan, live) };
   return { plan, status, live, config };
@@ -122,7 +143,7 @@ export async function previewSLO(snapshot: Snapshot, edit: SLOEdit | null) {
   if (!plan.hash || !samePlanBaseline(expected, plan, () => {}))
     throw new Error("The composed plan differs outside the requested SLO change. Review it in Upgrade.");
   const diff = await deployApi.diff({ planHash: plan.hash });
-  if (!diff.exists || !Number.isInteger(diff.revision) || diff.planHash !== plan.hash || diff.revision !== status.revision)
+  if (!matchesUpgradeDiff(plan, diff, status.revision))
     throw new Error("Release changed. Reopen the SLO editor.");
   if (!diff.changed) throw new Error("No SLO changes to apply.");
   return { plan, diff, adopt, reset: !edit };

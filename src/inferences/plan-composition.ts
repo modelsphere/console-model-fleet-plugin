@@ -1,4 +1,10 @@
-import type { Plan, PlanRequest } from "@swiss/lib/api";
+import type { DiffResult, Plan, PlanRequest } from "@swiss/lib/api";
+
+// Swiss treats revision zero as an opt-out from optimistic locking.
+export function matchesUpgradeDiff(plan: Plan, diff: DiffResult, revision: number | undefined) {
+  return !!plan.hash && diff.planHash === plan.hash && diff.exists === true &&
+    Number.isSafeInteger(diff.revision) && diff.revision > 0 && diff.revision === revision;
+}
 
 export function requestFromPlan(request: PlanRequest, plan: Plan, overrides: Record<string, unknown>, catalog?: string): PlanRequest {
   return {
@@ -20,7 +26,7 @@ export function samePlanBaseline(before: Plan, after: Plan, normalize: (layers: 
   const snapshot = (plan: Plan) => {
     const layers = structuredClone(plan.layers ?? {});
     normalize(layers);
-    return canonical({ release: plan.release, source: plan.source, chart: plan.chart, engine: plan.engine, profile: plan.profile, layers });
+    return canonical({ release: plan.release, source: plan.source, chart: plan.chart, engine: plan.engine, profile: plan.profile, additionalAnnotations: plan.additionalAnnotations ?? {}, layers });
   };
   return snapshot(before) === snapshot(after);
 }

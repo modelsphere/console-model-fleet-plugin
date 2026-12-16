@@ -1,4 +1,4 @@
-import { replicaBounds } from "./replicaBounds";
+import { extraSpec, record, replicaBounds } from "./replicaBounds";
 import { recoveryError, recoveryInputError, recoverySettings } from "./inferences/recovery";
 import { stringify as stringifyDraftYaml } from "yaml";
 import { mergeValues, parseValues } from "./inferences/override-yaml";
@@ -111,7 +111,23 @@ export function syncCommonMemberConfig(source: import("./memberConfigTypes").Mem
     next.editorState.recovery = structuredClone(source.editorState.recovery);
     const sourceYaml = parseValues(String(source.editorState.form.edits || ""));
     const targetYaml = parseValues(String(next.editorState.form.edits || ""));
-    const portableKeys = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway"];
+    // The YAML layer wins over the form. Keep each GPU group's own bounds,
+    // even when the source has no SLO overrides or the target uses form inputs.
+    const localSpec = extraSpec(targetYaml);
+    const slo = record(sourceYaml.sloRequirement);
+    const spec = { ...extraSpec(sourceYaml) };
+    for (const key of ["minimumDeployment", "maximumDeployment"]) {
+      delete spec[key];
+      if (Object.hasOwn(localSpec, key)) spec[key] = localSpec[key];
+    }
+    const form = next.editorState.form;
+    if (form.scaler && (form.scalerMin || form.scalerMax || spec.minimumDeployment || spec.maximumDeployment))
+      delete slo.enabled; // Let the target's form enable the SLO required by its bounds.
+    if (Object.keys(spec).length) slo.extraSpec = spec;
+    else delete slo.extraSpec;
+    if (Object.keys(slo).length) targetYaml.sloRequirement = slo;
+    else delete targetYaml.sloRequirement;
+    const portableKeys = ["cart", "serviceMonitor", "cache", "continuationGateway"];
     const sourceValues = mergeValues(source.capabilities?.baseValues || {}, sourceYaml);
     const sourceLocal = sourceValues.localKVOffload as { enabled?: boolean } | undefined;
     const sourceShared = sourceValues.storageKVOffload as { enabled?: boolean } | undefined;

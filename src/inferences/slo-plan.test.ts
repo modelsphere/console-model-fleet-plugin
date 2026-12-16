@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, deployApi, type Plan, type ReleaseStatus, type SLOConfig } from "@swiss/lib/api";
 import { EMPTY, formFromPlan, planRequest } from "./deployment-settings";
-import { applySLO, previewSLO, readSLO, sloChange, upgradeSLO } from "./slo-plan";
+import { applySLO, liveSLO, previewSLO, readSLO, sloChange, upgradeSLO } from "./slo-plan";
 import { extraSpec, replicaSpec, validReplicaRange } from "../replicaBounds";
 import { parseValues } from "./override-yaml";
 
@@ -49,6 +49,19 @@ describe("replica inputs", () => {
     expect(plan.layers.form.scaler).toHaveProperty("maxReplicas", 6);
   });
 
+  it("migrates legacy YAML bounds when no live SLO exists and lets the form replace them", () => {
+    const { plan } = snapshot();
+    plan.layers.form.scaler = { enabled: false };
+    plan.layers.edit.scaler = { enabled: true, minReplicas: 2, maxReplicas: 6, custom: "keep" };
+    const seed = upgradeSLO(plan);
+    const form = formFromPlan(seed);
+    expect(form).toMatchObject({ scaler: true, scalerMin: "2", scalerMax: "6" });
+    const request = planRequest({ ...form, scalerMax: "4" }, { model: "q", fromRelease: "m", formLayer: seed.layers.form });
+    expect(extraSpec(request.overrides!)).toEqual(replicaSpec(2, 4));
+    expect(parseValues(request.editsYAML!)).toEqual({ extraArgs: ["--foo"], scaler: { custom: "keep" } });
+    expect(plan.layers.edit.scaler).toHaveProperty("maxReplicas", 6);
+  });
+
   it("keeps fixed releases fixed while importing a live-only ceiling", () => {
     const { plan } = snapshot();
     plan.layers.form = { scaler: { enabled: false }, replicaCount: 2 };
@@ -60,6 +73,16 @@ describe("replica inputs", () => {
 });
 
 describe("SLO upgrades", () => {
+  it("rejects ambiguous live requirements and release identity mismatches", async () => {
+    const { plan, status } = snapshot();
+    const ref = { kind: "LLMSLORequirement", name: "m", namespace: "ns", apiVersion: "v1" };
+    expect(() => liveSLO({ objects: [{ ref }, { ref: { ...ref, name: "another" } }] })).toThrow("Multiple");
+    vi.spyOn(api, "releasePlan").mockResolvedValue(plan);
+    vi.spyOn(api, "status").mockResolvedValue(status);
+    vi.spyOn(api, "objects").mockResolvedValue({ objects: [] });
+    await expect(readSLO("other", "m")).rejects.toThrow("Release changed");
+  });
+
   it("reads the release CR and preserves intermediate priority and ranges on save", async () => {
     const { plan, status } = snapshot();
     const ranges = [{ contextLengthRangeLow: 100, metrics: [{ type: "avg", threshold: 1 }] }];
@@ -122,11 +145,15 @@ describe("SLO upgrades", () => {
     const compose = vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, profile: "other" });
     const diff = vi.spyOn(deployApi, "diff");
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
+    compose.mockResolvedValue({ ...expected, additionalAnnotations: { unrelated: "changed" } });
+    await expect(previewSLO(current, null)).rejects.toThrow("outside");
     expect(diff).not.toHaveBeenCalled();
     compose.mockResolvedValue({ ...expected, hash: "new" });
     const result = { planHash: "new", changed: true, exists: true, revision: 4, output: "" };
     diff.mockResolvedValue(result);
     await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, revision: 0 });
+    await expect(previewSLO({ ...current, status: { ...current.status, revision: 0 } }, null)).rejects.toThrow("Release changed");
     diff.mockResolvedValue({ ...result, revision: 3, changed: false });
     await expect(previewSLO(current, null)).rejects.toThrow("No SLO changes");
   });
