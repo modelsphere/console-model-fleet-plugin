@@ -779,6 +779,59 @@ it("skips auto-constraining and warns when weight-eligible nodes lack capacity f
   expect(requiredNodeExpressions(overrides).some((expr) => expr.key.startsWith("model.modelsphere.dev/"))).toBe(false);
 }, 15_000);
 
+it("does not block creation when weights are missing, attaches deterministic labelkey affinity, and auto-triggers domestic modelscope download by default", async () => {
+  localStorage.clear();
+  const downloadRequests: Record<string, unknown>[] = [];
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({
+        modelDirs: ["/mnt/disk0/models"],
+        labelPrefix: "model.modelsphere.dev",
+        downloaderEnabled: true,
+      });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      if (init?.method === "POST") {
+        downloadRequests.push(JSON.parse(String(init.body)));
+        return Response.json({ key: "Qwen-Qwen3-8B-auto", status: "queued" }, { status: 201 });
+      }
+      return Response.json({ items: [] });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await configure();
+  await click("运行与资源");
+  await input("模型权重目录", "/mnt/disk0/models/Qwen/Qwen3-8B");
+  await review();
+  expect(container.textContent).toContain("模型权重尚未在目标 GPU 节点全部就绪（不阻塞创建）");
+  expect(container.textContent).toContain("创建时自动下载模型到目标节点");
+  expect(button("创建模型服务").disabled).toBe(false);
+
+  await click("创建模型服务");
+  await ready(() => expect(test.completed).toHaveBeenCalledOnce());
+
+  // Auto-download triggered with domestic ModelScope source by default.
+  expect(downloadRequests).toHaveLength(1);
+  expect(downloadRequests[0]).toMatchObject({
+    source: "modelscope",
+    repo: "Qwen/Qwen3-8B",
+    targetDir: "/mnt/disk0/models",
+    targetSubdir: "Qwen/Qwen3-8B",
+  });
+  expect(Array.isArray(downloadRequests[0].nodes) && (downloadRequests[0].nodes as string[]).length).toBe(1);
+
+  // Pod carries deterministic model-store ready nodeAffinity so it stays Pending until download finishes.
+  const plan = Object.values(test.state().releases)[0].plan;
+  expect(requiredNodeExpressions(planValues(plan)).some((expr) =>
+    expr.key.startsWith("model.modelsphere.dev/Qwen-Qwen3-8B-") &&
+    expr.operator === "In" &&
+    expr.values?.length === 1 &&
+    expr.values[0] === "ready",
+  )).toBe(true);
+}, 15_000);
+
 it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {
   const originalConfirm = window.confirm;
   const nativeConfirm = vi.fn(() => {

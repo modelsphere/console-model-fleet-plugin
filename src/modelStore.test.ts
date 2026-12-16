@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  assessMemberWeightAvailability,
+  deriveModelLabelFromLocalPath,
+  encodeModelLabelKey,
   groupDownloadedPaths,
   resolveModelWeightLabel,
   withModelLabelNodeAffinity,
@@ -478,5 +481,100 @@ describe("resolveModelWeightLabel", () => {
       { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
       { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
     ]);
+  });
+
+  it("matches model-store pkg/labelkey encoding byte-for-byte and enforces strict org/name under modelDirs", () => {
+    expect(encodeModelLabelKey("Qwen/Qwen3.6-35B-A3B")).toBe("Qwen-Qwen3.6-35B-A3B-1bd979b4");
+    expect(encodeModelLabelKey("MiniMaxAI/MiniMax-H3")).toBe("MiniMaxAI-MiniMax-H3-cd6293c0");
+    expect(encodeModelLabelKey("qwen32")).toBe("qwen32");
+    expect(encodeModelLabelKey("a/".repeat(40) + "model").length).toBeLessThanOrEqual(63);
+
+    // Strict <org>/<name> mode accepts depth >= 2 under configured modelDirs and rejects flat depth-1 or outside paths.
+    expect(
+      deriveModelLabelFromLocalPath("/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B", ["/mnt/disk0/models"], "model.modelsphere.dev", {
+        strictOrgName: true,
+      }),
+    ).toEqual({
+      key: "Qwen-Qwen3.6-35B-A3B-1bd979b4",
+      labelPrefix: "model.modelsphere.dev",
+      fullLabel: "model.modelsphere.dev/Qwen-Qwen3.6-35B-A3B-1bd979b4",
+      relPath: "Qwen/Qwen3.6-35B-A3B",
+      rootDir: "/mnt/disk0/models",
+    });
+    expect(
+      deriveModelLabelFromLocalPath("/mnt/disk0/models/Qwen3.6-35B-A3B", ["/mnt/disk0/models"], "model.modelsphere.dev", {
+        strictOrgName: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      deriveModelLabelFromLocalPath("/nfs/external/Qwen/Qwen3.6-35B-A3B", ["/mnt/disk0/models"], "model.modelsphere.dev", {
+        strictOrgName: true,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("assesses member weight availability across ready, downloading, insufficient, and missing states", () => {
+    const baseInput = {
+      localPath: "/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B",
+      modelDirs: ["/mnt/disk0/models"],
+      labelPrefix: "model.modelsphere.dev",
+      compatibleNodes: [
+        { name: "h100-1", gpus: 8, freeGpus: 4 },
+        { name: "h100-2", gpus: 8, freeGpus: 8 },
+      ],
+    };
+
+    // Missing -> recommends the GPU node with most free GPUs first (h100-2).
+    const missing = assessMemberWeightAvailability({ ...baseInput, files: [], neededNodes: 1 });
+    expect(missing).toMatchObject({
+      status: "missing",
+      labelKey: "model.modelsphere.dev/Qwen-Qwen3.6-35B-A3B-1bd979b4",
+      rootDir: "/mnt/disk0/models",
+      relPath: "Qwen/Qwen3.6-35B-A3B",
+      recommendedDownloadNodes: ["h100-2"],
+    });
+
+    // Downloading -> non-blocking downloading state, no extra downloads needed.
+    const downloading = assessMemberWeightAvailability({
+      ...baseInput,
+      files: [
+        {
+          key: "Qwen-Qwen3.6-35B-A3B-1bd979b4",
+          name: "Qwen/Qwen3.6-35B-A3B",
+          source: "modelscope",
+          node: "h100-1",
+          state: "downloading",
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B",
+        },
+      ],
+      neededNodes: 1,
+    });
+    expect(downloading).toMatchObject({
+      status: "downloading",
+      downloadingNodes: ["h100-1"],
+      recommendedDownloadNodes: [],
+    });
+
+    // Insufficient for 2-node recipe when only 1 node is ready -> recommends downloading to the remaining node.
+    const insufficient = assessMemberWeightAvailability({
+      ...baseInput,
+      files: [
+        {
+          key: "Qwen-Qwen3.6-35B-A3B-1bd979b4",
+          name: "Qwen/Qwen3.6-35B-A3B",
+          source: "Local",
+          node: "h100-1",
+          state: "ready",
+          eligible: true,
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B",
+        },
+      ],
+      neededNodes: 2,
+    });
+    expect(insufficient).toMatchObject({
+      status: "insufficient",
+      readyNodes: ["h100-1"],
+      recommendedDownloadNodes: ["h100-2"],
+    });
   });
 });

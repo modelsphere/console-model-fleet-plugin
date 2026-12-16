@@ -359,6 +359,22 @@ export interface DownloadedModelFile {
   matchedRecipe?: { catalog?: string; model?: string };
 }
 
+export interface ModelStoreConfig {
+  available: boolean;
+  modelDirs: string[];
+  labelPrefix: string;
+  downloaderEnabled: boolean;
+  defaultCatalogScheme?: string;
+}
+
+export interface TriggerModelDownloadInput {
+  source: "modelscope" | "huggingface";
+  repo: string;
+  nodes: string[];
+  targetDir: string;
+  targetSubdir: string;
+}
+
 export interface FailedCreationCleanupResult {
   namespace: string;
   namespaceStatus: "removed" | "terminating" | "not-found" | "retained" | "blocked";
@@ -396,7 +412,10 @@ export interface FleetApi {
   releasePlan(member: ReleaseReference, signal?: AbortSignal): Promise<SwissPlan | null>;
   releaseObjects(member: ReleaseReference, signal?: AbortSignal): Promise<SwissObject[]>;
   listNodes?(signal?: AbortSignal): Promise<SwissNode[]>;
+  getModelStoreConfig?(signal?: AbortSignal): Promise<ModelStoreConfig>;
+  listModelFiles?(signal?: AbortSignal): Promise<DownloadedModelFile[]>;
   listDownloadedModels?(signal?: AbortSignal): Promise<DownloadedModelFile[]>;
+  triggerModelDownload?(input: TriggerModelDownloadInput, signal?: AbortSignal): Promise<void>;
   releaseRuns(member: ReleaseReference): Promise<SwissRuns>;
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
@@ -1415,6 +1434,86 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       if (result.metadata.name !== name || result.metadata.namespace !== namespace) throw new ApiError("Console 返回的 Fleet 与添加请求不一致。", 200);
       return result;
     },
+    async getModelStoreConfig(signal) {
+      const fallback: ModelStoreConfig = {
+        available: false,
+        modelDirs: [],
+        labelPrefix: "model.modelsphere.dev",
+        downloaderEnabled: false,
+      };
+      try {
+        const res = await transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal });
+        if (!res.ok) return fallback;
+        const cfg = await res.json() as {
+          modelDirs?: unknown;
+          labelPrefix?: unknown;
+          downloaderEnabled?: unknown;
+          defaultCatalogScheme?: unknown;
+        };
+        const modelDirs = Array.isArray(cfg?.modelDirs)
+          ? cfg.modelDirs.filter((d): d is string => typeof d === "string" && d.trim().length > 0).map((d) => d.trim())
+          : [];
+        const labelPrefix = typeof cfg?.labelPrefix === "string" && cfg.labelPrefix.trim()
+          ? cfg.labelPrefix.trim().replace(/\/+$/, "")
+          : "model.modelsphere.dev";
+        return {
+          available: true,
+          modelDirs,
+          labelPrefix,
+          downloaderEnabled: cfg?.downloaderEnabled !== false,
+          defaultCatalogScheme: typeof cfg?.defaultCatalogScheme === "string" ? cfg.defaultCatalogScheme : undefined,
+        };
+      } catch {
+        return fallback;
+      }
+    },
+    async listModelFiles(signal) {
+      try {
+        const [filesResponse, configResponse] = await Promise.all([
+          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files", { signal }),
+          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal }).catch(() => null),
+        ]);
+        if (!filesResponse.ok) return [];
+        let labelPrefix = "model.modelsphere.dev";
+        if (configResponse?.ok) {
+          try {
+            const cfg = await configResponse.json() as { labelPrefix?: unknown };
+            if (typeof cfg?.labelPrefix === "string" && cfg.labelPrefix.trim()) {
+              labelPrefix = cfg.labelPrefix.trim().replace(/\/+$/, "");
+            }
+          } catch {
+            // keep default labelPrefix
+          }
+        }
+        const payload = await filesResponse.json() as { items?: unknown[] };
+        if (!Array.isArray(payload?.items)) return [];
+        return payload.items.flatMap((entry): DownloadedModelFile[] => {
+          if (!entry || typeof entry !== "object") return [];
+          const item = entry as Record<string, unknown>;
+          const fullPath = typeof item.fullPath === "string" ? item.fullPath.trim() : "";
+          const state = typeof item.state === "string" ? item.state : "";
+          if (!fullPath) return [];
+          const matched = item.matchedRecipe && typeof item.matchedRecipe === "object"
+            ? item.matchedRecipe as { catalog?: string; model?: string }
+            : undefined;
+          const key = typeof item.key === "string" ? item.key.trim() : "";
+          return [{
+            key: key || fullPath,
+            name: typeof item.name === "string" ? item.name : "",
+            source: typeof item.source === "string" ? item.source : "",
+            node: typeof item.node === "string" ? item.node : "",
+            state: state || "ready",
+            fullPath,
+            sizeBytes: typeof item.sizeBytes === "number" ? item.sizeBytes : undefined,
+            eligible: typeof item.eligible === "boolean" ? item.eligible : state === "ready" || state === "",
+            labelPrefix,
+            matchedRecipe: matched,
+          }];
+        });
+      } catch {
+        return [];
+      }
+    },
     async listDownloadedModels(signal) {
       try {
         const [filesResponse, configResponse] = await Promise.all([
@@ -1460,6 +1559,31 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         });
       } catch {
         return [];
+      }
+    },
+    async triggerModelDownload(input, signal) {
+      const response = await transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: input.source,
+          repo: input.repo,
+          nodes: input.nodes,
+          targetDir: input.targetDir,
+          targetSubdir: input.targetSubdir,
+        }),
+        signal,
+      });
+      if (!response.ok) {
+        let message = `触发模型下载失败 (${response.status})`;
+        try {
+          const payload = await response.json() as { error?: unknown; message?: unknown };
+          const text = typeof payload?.error === "string" ? payload.error : typeof payload?.message === "string" ? payload.message : "";
+          if (text) message = text;
+        } catch {
+          // keep fallback message
+        }
+        throw new ApiError(message, response.status);
       }
     },
     async getFleetDeletion({ name, namespace, uid }, signal) {
