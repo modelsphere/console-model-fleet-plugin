@@ -392,6 +392,37 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   </>;
 }
 
+function eligibleNodesSatisfyCapacity(
+  resolvedNodes: readonly string[],
+  clusterNodes: readonly SwissNode[],
+  group: GpuGroup,
+  recipe: Recipe,
+  selection: { groupId: string; recipeId: string; recipeVersion?: string; minCards: number; maxCards: number },
+): boolean {
+  if (!clusterNodes.length) return true;
+  const eligibleSet = new Set(resolvedNodes);
+  const matchingNodes = clusterNodes.filter(
+    (node) =>
+      node.Name &&
+      node.Ready &&
+      node.Schedulable &&
+      node.GPUs > 0 &&
+      node.GPUProduct === group.product &&
+      eligibleSet.has(node.Name),
+  );
+  if (!matchingNodes.length) return false;
+  const cardsByNode = matchingNodes.map((node) => node.GPUs);
+  const totalCards = cardsByNode.reduce((sum, cards) => sum + cards, 0);
+  const constrainedGroup: GpuGroup = {
+    ...group,
+    cardsByNode,
+    freeByNode: cardsByNode,
+    totalCards,
+    freeCards: totalCards,
+  };
+  return !resourceRange(selection, recipe, constrainedGroup).error;
+}
+
 function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, prefillRevision, downloadedModels, clusterNodes, onDraft, onValidity, onSelection }: {
   api: FleetApi; model: WizardModel; rows: SelectionRow[]; groups: Record<string, GroupDraft>; drafts: Record<string, MemberConfigDraft>;
   focused?: string; onFocus: (id: string) => void; serviceModelName: string; prefill?: CreationPrefill; prefillRevision: number;
@@ -415,9 +446,13 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
             .map((node) => node.Name!),
         )
       : undefined;
-  const renderLocalPathHelper = (groupProduct: string) => {
+  const renderLocalPathHelper = (row: SelectionRow) => {
     if (!groupedDownloads.length) return undefined;
+    const groupProduct = row.group.product;
     const compatibleNodeNames = compatibleNodeNamesFor(groupProduct);
+    const currentSelection = drafts[row.group.id]?.selection
+      ? { ...drafts[row.group.id].selection, groupId: row.group.id }
+      : row.selection;
     const prefillPath = normalizeModelPath(prefill?.localPath);
     const prefillLabel = prefill?.modelKey
       ? { modelKey: prefill.modelKey, labelPrefix: prefill.labelPrefix || DEFAULT_MODEL_LABEL_PREFIX }
@@ -425,12 +460,21 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
     return (currentPath: string, onSelectPath: (path: string) => void) => {
       const normalized = normalizeModelPath(currentPath);
       const prefillApplies = Boolean(prefillLabel && (!prefillPath || !normalized || normalized === prefillPath));
-      const effectiveLabel = prefillApplies
-        ? prefillLabel
+      const resolvedDownload = prefillApplies
+        ? undefined
         : resolveModelWeightLabel(downloadedModels, model, {
             localPath: normalized || undefined,
             preferredNodes: compatibleNodeNames,
           });
+      const insufficientEligibleCapacity = Boolean(
+        resolvedDownload &&
+        !eligibleNodesSatisfyCapacity(resolvedDownload.nodes, clusterNodes, row.group, row.recipe, currentSelection),
+      );
+      const effectiveLabel = prefillApplies
+        ? prefillLabel
+        : resolvedDownload && !insufficientEligibleCapacity
+          ? resolvedDownload
+          : undefined;
       const selectedDownloadInfo = normalized
         ? (effectiveLabel
             ? groupedDownloads.find(
@@ -491,6 +535,11 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
               默认调度标签：<code className="fleet:font-mono">{`${effectiveLabel.labelPrefix}/${effectiveLabel.modelKey}=ready`}</code>
             </p>
           )}
+          {insufficientEligibleCapacity && resolvedDownload && !pathMissingOnGpuNodes && (
+            <p className="fleet:text-warning">
+              注意：就绪权重当前仅位于节点 {resolvedDownload.nodes.join("、")}，不足以容纳当前配置的拓扑与卡数（最多 {currentSelection.maxCards} 卡），暂未自动绑定模型调度标签；请先在「模型文件」将权重分发至更多 {groupProduct} 节点。
+            </p>
+          )}
           {pathMissingOnGpuNodes && selectedDownloadInfo && (
             <p className="fleet:text-warning">
               注意：路径 <code>{selectedDownloadInfo.fullPath}</code> 当前仅记录在节点 {selectedDownloadInfo.nodes.join("、")}，所选 GPU 节点（{groupProduct}）可能未存放该权重，建议先在「模型文件」分发至目标 GPU 节点。
@@ -531,7 +580,7 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
       {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
       {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} clusterNodes={clusterNodes} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row.group.product)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} clusterNodes={clusterNodes} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
@@ -560,14 +609,30 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
         : undefined,
     [clusterNodes, active.group.product],
   );
+  const selRecipeId = draft?.selection.recipeId ?? active.selection.recipeId;
+  const selRecipeVersion = draft?.selection.recipeVersion ?? active.selection.recipeVersion;
+  const selMinCards = draft?.selection.minCards ?? active.selection.minCards;
+  const selMaxCards = draft?.selection.maxCards ?? active.selection.maxCards;
+  const currentSelection = useMemo(
+    () => ({
+      groupId: active.group.id,
+      recipeId: selRecipeId,
+      recipeVersion: selRecipeVersion,
+      minCards: selMinCards,
+      maxCards: selMaxCards,
+    }),
+    [active.group.id, selRecipeId, selRecipeVersion, selMinCards, selMaxCards],
+  );
   const effectivePrefill = useMemo<CreationPrefill | undefined>(() => {
     if (prefill?.localPath) return prefill;
     const auto = resolveModelWeightLabel(downloadedModels, model, {
       preferredNodes: compatibleNodeNames,
     });
-    if (!auto) return prefill;
+    if (!auto || !eligibleNodesSatisfyCapacity(auto.nodes, clusterNodes, active.group, active.recipe, active.selection)) {
+      return prefill;
+    }
     return { ...prefill, localPath: auto.fullPath };
-  }, [prefill, downloadedModels, model, compatibleNodeNames]);
+  }, [prefill, downloadedModels, model, compatibleNodeNames, clusterNodes, active.group, active.recipe, active.selection]);
   const resolveModelLabel = useMemo(() => {
     const prefillPath = normalizeModelPath(prefill?.localPath);
     const prefillLabelKey = prefill?.modelKey
@@ -582,9 +647,12 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
         localPath: normalized || undefined,
         preferredNodes: compatibleNodeNames,
       });
-      return resolved ? `${resolved.labelPrefix}/${resolved.modelKey}` : undefined;
+      if (!resolved || !eligibleNodesSatisfyCapacity(resolved.nodes, clusterNodes, active.group, active.recipe, currentSelection)) {
+        return undefined;
+      }
+      return `${resolved.labelPrefix}/${resolved.modelKey}`;
     };
-  }, [prefill?.localPath, prefill?.modelKey, prefill?.labelPrefix, downloadedModels, model, compatibleNodeNames]);
+  }, [prefill?.localPath, prefill?.modelKey, prefill?.labelPrefix, downloadedModels, model, compatibleNodeNames, clusterNodes, active.group, active.recipe, currentSelection]);
   return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={effectivePrefill} resolveModelLabel={resolveModelLabel} toolbarActions={toolbarActions} localPathHelper={localPathHelper}
     onDraftChange={(next) => onDraft(active.group.id,next)} onValidityChange={(valid) => onValidity(active.group.id,valid)} onSelectionChange={(selection) => onSelection(active.group.id,selection)}/>;
 }
@@ -1151,11 +1219,14 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                     .map((node) => node.Name!),
                 )
               : undefined;
+            const memberSelection = drafts[row.group.id]?.selection
+              ? { ...drafts[row.group.id].selection, groupId: row.group.id }
+              : row.selection;
             const autoLabel = resolveModelWeightLabel(downloadedModels, targetModel, {
               localPath: normalizedMemberPath || undefined,
               preferredNodes: compatibleNodes,
             });
-            if (autoLabel) {
+            if (autoLabel && eligibleNodesSatisfyCapacity(autoLabel.nodes, clusterNodes, row.group, row.recipe, memberSelection)) {
               memberModelLabels[row.group.id] = `${autoLabel.labelPrefix}/${autoLabel.modelKey}`;
             }
           }

@@ -737,6 +737,48 @@ it("clears stale automatic model-store affinity when step two switches to an unt
   }
 }, 15_000);
 
+it("skips auto-constraining and warns when weight-eligible nodes lack capacity for the member topology", async () => {
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({ labelPrefix: "model.modelsphere.dev" });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      return Response.json({
+        items: [
+          {
+            key: "Qwen-Qwen3-8B-a82fd547",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-h800-0",
+            state: "ready",
+            eligible: true,
+            fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+            sizeBytes: 16 * 1024 * 1024 * 1024,
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+        ],
+      });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
+  // Switch hardware from A100 to H800 (4 nodes × 8 GPUs = 32 total / 24 free; only gpu-h800-0 has weights).
+  await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')!.click());
+  await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')!.click());
+  await configure();
+  // gpu-h800-0 has 8 cards; scaling up to 10 cards (5 × TP2) fits the H800 group (24 free) but exceeds the single weight-eligible node.
+  await input("GPU 卡数", "10");
+  await click("运行与资源");
+  await ready(() => expect(container.textContent).toContain("暂未自动绑定模型调度标签"));
+  expect(container.textContent).not.toContain("默认调度标签：model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready");
+  await review();
+  const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
+  const overrides = (plan?.overrides ?? {}) as Record<string, unknown>;
+  expect(requiredNodeExpressions(overrides).some((expr) => expr.key.startsWith("model.modelsphere.dev/"))).toBe(false);
+}, 15_000);
+
 it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {
   const originalConfirm = window.confirm;
   const nativeConfirm = vi.fn(() => {
