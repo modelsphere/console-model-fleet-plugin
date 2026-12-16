@@ -12,7 +12,7 @@ import {
 import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight, Pencil, Pin, Search, X } from "lucide-react";
 import { buildExecutionSteps } from "./executionSteps";
 import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type SwissNode, type SwissPlanRequest } from "./api";
-import { formatModelSize, groupDownloadedPaths, matchesCatalogModel } from "./modelStore";
+import { formatModelSize, groupDownloadedPaths, matchesCatalogModel, resolveModelWeightLabel } from "./modelStore";
 import { bindSingleBackend, resolveTargetApi } from "./singleBackend";
 import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
@@ -407,18 +407,39 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
   const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
   const visibleDownloads = showAllDownloads || !matchingDownloads.length ? groupedDownloads : matchingDownloads;
-  const renderLocalPathHelper = (groupProduct: string) => {
-    if (!groupedDownloads.length) return undefined;
-    const compatibleNodeNames = clusterNodes.length
+  const compatibleNodeNamesFor = (groupProduct: string) =>
+    clusterNodes.length
       ? new Set(
           clusterNodes
             .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === groupProduct)
             .map((node) => node.Name!),
         )
       : undefined;
+  const effectivePrefillFor = (groupProduct: string): CreationPrefill | undefined => {
+    if (prefill?.modelKey) return prefill;
+    const autoLabel = resolveModelWeightLabel(downloadedModels, model, {
+      localPath: prefill?.localPath,
+      preferredNodes: compatibleNodeNamesFor(groupProduct),
+    });
+    if (!autoLabel) return prefill;
+    return {
+      ...prefill,
+      modelKey: autoLabel.modelKey,
+      labelPrefix: autoLabel.labelPrefix,
+    };
+  };
+  const renderLocalPathHelper = (groupProduct: string) => {
+    if (!groupedDownloads.length) return undefined;
+    const compatibleNodeNames = compatibleNodeNamesFor(groupProduct);
     return (currentPath: string, onSelectPath: (path: string) => void) => {
       const normalized = currentPath.trim();
       const selectedDownloadInfo = normalized ? groupedDownloads.find((item) => item.fullPath === normalized) : undefined;
+      const effectiveLabel = prefill?.modelKey
+        ? { modelKey: prefill.modelKey, labelPrefix: prefill.labelPrefix || "model.modelsphere.dev" }
+        : resolveModelWeightLabel(downloadedModels, model, {
+            localPath: normalized || undefined,
+            preferredNodes: compatibleNodeNames,
+          });
       const pathMissingOnGpuNodes = Boolean(
         selectedDownloadInfo && compatibleNodeNames && compatibleNodeNames.size > 0
           && selectedDownloadInfo.nodes.length > 0
@@ -461,6 +482,11 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
               );
             })}
           </div>
+          {effectiveLabel && (
+            <p className="fleet:text-muted-foreground">
+              默认调度标签：<code className="fleet:font-mono">{`${effectiveLabel.labelPrefix}/${effectiveLabel.modelKey}=ready`}</code>
+            </p>
+          )}
           {pathMissingOnGpuNodes && selectedDownloadInfo && (
             <p className="fleet:text-warning">
               注意：路径 <code>{selectedDownloadInfo.fullPath}</code> 当前仅记录在节点 {selectedDownloadInfo.nodes.join("、")}，所选 GPU 节点（{groupProduct}）可能未存放该权重，建议先在「模型文件」分发至目标 GPU 节点。
@@ -501,7 +527,7 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
       {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
       {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row.group.product)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={effectivePrefillFor(row.group.product)} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row.group.product)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
@@ -1065,8 +1091,36 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
           const fleetName = modelName;
           if (!isCurrent()) return;
           if (!modelNameEdited.current) attemptedServiceNames.current.add(modelName);
+          const prefillModelLabelKey = activePrefill?.modelKey
+            ? `${activePrefill.labelPrefix || "model.modelsphere.dev"}/${activePrefill.modelKey}`
+            : undefined;
+          const memberModelLabels: Record<string, string> = {};
+          for (const row of rows) {
+            if (prefillModelLabelKey) {
+              memberModelLabels[row.group.id] = prefillModelLabelKey;
+              continue;
+            }
+            const rawPath = drafts[row.group.id]?.planRequest?.localPath;
+            const memberLocalPath = (typeof rawPath === "string" && rawPath.trim()) ? rawPath.trim() : fields.localPath.trim();
+            const compatibleNodes = clusterNodes.length
+              ? new Set(
+                  clusterNodes
+                    .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === row.group.product)
+                    .map((node) => node.Name!),
+                )
+              : undefined;
+            const autoLabel = resolveModelWeightLabel(downloadedModels, targetModel, {
+              localPath: memberLocalPath || undefined,
+              preferredNodes: compatibleNodes,
+            });
+            if (autoLabel) {
+              memberModelLabels[row.group.id] = `${autoLabel.labelPrefix}/${autoLabel.modelKey}`;
+            }
+          }
           const result = await previewCreation(selectedApi, data, {
             fleetName, modelName, localPath: fields.localPath.trim(),
+            ...(prefillModelLabelKey ? { modelLabelKey: prefillModelLabelKey } : {}),
+            ...(Object.keys(memberModelLabels).length > 0 ? { memberModelLabels } : {}),
             catalog: targetModel.catalog, model: targetModel.name,
             members: rows.map(({ selection }) => selection),
           }, drafts);
@@ -1114,7 +1168,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       clearTimeout(timer);
       ++previewRequest.current;
     };
-  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, previewReload, serviceNameError, drafts]);
+  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, activePrefill?.modelKey, activePrefill?.labelPrefix, downloadedModels, clusterNodes, previewReload, serviceNameError, drafts]);
 
   useEffect(() => {
     if (preview?.mode !== "append" || !targetModel || !selectedApi || !site) return;
@@ -1521,12 +1575,13 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
               <h2 ref={heading} tabIndex={-1} className="fleet:sr-only">{steps[step]}</h2>
               <fieldset disabled={working} className={`fleet:min-w-0 ${fillStep || loadingStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col" : "fleet:space-y-4"}`}>
                 {prefillNotice && <Alert variant="warning"><AlertDescription>{prefillNotice}</AlertDescription></Alert>}
-                {step < 2 && (activePrefill?.node || activePrefill?.localPath) && (
+                {step < 2 && (activePrefill?.node || activePrefill?.localPath || activePrefill?.modelKey) && (
                   <Alert variant={activePrefill?.node ? "warning" : "default"}>
                     <AlertDescription className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
                       <span className="fleet:min-w-0 fleet:text-xs">
                         已关联本地模型预填：
                         {activePrefill.localPath && <>路径 <code className="fleet:mx-1 fleet:font-mono">{activePrefill.localPath}</code></>}
+                        {activePrefill.modelKey && <>· 调度标签 <code className="fleet:mx-1 fleet:font-mono">{`${activePrefill.labelPrefix || "model.modelsphere.dev"}/${activePrefill.modelKey}=ready`}</code></>}
                         {activePrefill.node && <>· 指定节点 <code className="fleet:mx-1 fleet:font-mono">{activePrefill.node}</code></>}
                       </span>
                       <span className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-1.5">

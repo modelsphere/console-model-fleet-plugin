@@ -1,4 +1,5 @@
 import { COMMON_MEMBER_FORM_FIELDS, validateMemberCapabilities } from "../../memberConfig";
+import { withModelLabelNodeAffinity } from "../../modelStore";
 import { MemberRuntimeDiagram } from "../../MemberRuntimeDiagram";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -170,7 +171,25 @@ function withoutRecipeTopology(
 
 export function DraftMemberConfigEditor(props: DraftMemberConfigEditorProps) {
   const identity = "draft-member";
-  const initialRequest = useMemo(() => ({ catalog: props.catalog, model: props.model, localPath: props.prefill?.localPath, overrides: props.prefill?.node || props.prefill?.modelKey ? { nodeSelector: { ...(props.prefill.node ? { "kubernetes.io/hostname": props.prefill.node } : {}), ...(props.prefill.modelKey ? { [`${props.prefill.labelPrefix || "model.modelsphere.dev"}/${props.prefill.modelKey}`]: "ready" } : {}) } } : undefined, node: props.prefill?.node, modelKey: props.prefill?.modelKey, labelPrefix: props.prefill?.labelPrefix }), [props.catalog, props.model, props.prefill?.localPath, props.prefill?.node, props.prefill?.modelKey, props.prefill?.labelPrefix]);
+  const initialRequest = useMemo(() => {
+    let overrides: Record<string, unknown> | undefined;
+    if (props.prefill?.node) {
+      overrides = { nodeSelector: { "kubernetes.io/hostname": props.prefill.node } };
+    }
+    if (props.prefill?.modelKey) {
+      const labelKey = `${props.prefill.labelPrefix || "model.modelsphere.dev"}/${props.prefill.modelKey}`;
+      overrides = withModelLabelNodeAffinity(overrides, labelKey, "ready");
+    }
+    return {
+      catalog: props.catalog,
+      model: props.model,
+      localPath: props.prefill?.localPath,
+      overrides,
+      node: props.prefill?.node,
+      modelKey: props.prefill?.modelKey,
+      labelPrefix: props.prefill?.labelPrefix,
+    };
+  }, [props.catalog, props.model, props.prefill?.localPath, props.prefill?.node, props.prefill?.modelKey, props.prefill?.labelPrefix]);
   return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} toolbarActions={props.toolbarActions} localPathHelper={props.localPathHelper} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
 }
 
