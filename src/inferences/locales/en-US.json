@@ -225,6 +225,8 @@
     "stalled": "Not ready"
   },
   "uninstall": {
+    "fleetMember": "This instance belongs to {names}. Manage or delete it from Model Serving.",
+    "fleetUnknown": "Could not verify whether a model service uses this instance. Uninstalling it may interrupt service. Confirm it is standalone before clicking Uninstall again.",
     "title": "Uninstall inference instance",
     "description": "Runs helm uninstall: the model stops serving, its pods are deleted, and the plan beside the release is removed (the audit log keeps the record). Installing it again reloads the weights, which takes 20–40 minutes.",
     "planError": "The release is gone, but its plan ConfigMap was not removed: {error}"
