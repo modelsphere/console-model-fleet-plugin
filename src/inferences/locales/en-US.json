@@ -634,14 +634,13 @@
       "applyWith": "Install method",
       "applyWithHint": "Fixed at install: upgrades and rollbacks stay on it",
       "applyWithDefault": "default",
-      "applyWithExperimental": "Experimental",
-      "applyWithExperimentalNote": "LLMService is experimental",
+      "applyWithLegacy": "Legacy",
       "applyWithMethod": {
         "helm": "Plan ConfigMap",
         "llmsvc": "LLMService"
       },
       "applyWithDesc": {
-        "helm": "swissd runs helm; the plan sits in a ConfigMap beside the release",
+        "helm": "Still supported. Existing releases continue to use swissd for Helm upgrades and rollbacks, with plans stored in ConfigMaps.",
         "llmsvc": "llm-operator runs helm from an LLMService swissd writes"
       },
       "applyWithBlocked": {
