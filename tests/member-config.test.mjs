@@ -57,7 +57,9 @@ test("TP/PP, LWS, scaling and PD counts come from final plan layers", () => {
   assert.equal(project().selection.maxCards, 16);
   result.plan.layers.edit.pd.colocate = true;
   assert.equal(project().selection.maxCards, 16);
-  result.plan.layers.edit = { scaler: { enabled: true, minReplicas: 1, maxReplicas: 3 } };
+  result.plan.layers.edit = { scaler: { enabled: true }, sloRequirement: { enabled: true, extraSpec: {
+    minimumDeployment: { type: "replica", value: 1 }, maximumDeployment: { type: "replica", value: 3 },
+  } } };
   assert.equal(project().selection.minCards, 4);
   assert.equal(project().selection.maxCards, 12);
 });

@@ -8,17 +8,11 @@ export function extraSpec(values: Values) {
   return record(record(values.sloRequirement).extraSpec);
 }
 
-// Only explicit replica bounds participate in the GPU budget. The scaler
-// fallback is for plans generated before the SLO fields were introduced.
+// Only explicit replica bounds in the SLO participate in the GPU budget.
 export function replicaBounds(values: Values) {
   const spec = extraSpec(values);
-  const scaler = record(values.scaler);
-  const read = (bound: unknown, legacy: unknown) =>
-    bound == null ? legacy : record(bound).type === "replica" ? record(bound).value : undefined;
-  return {
-    min: read(spec.minimumDeployment, scaler.minReplicas),
-    max: read(spec.maximumDeployment, scaler.maxReplicas),
-  };
+  const read = (bound: Values) => bound.type === "replica" ? bound.value : undefined;
+  return { min: read(record(spec.minimumDeployment)), max: read(record(spec.maximumDeployment)) };
 }
 
 export function replicaSpec(min?: number, max?: number) {

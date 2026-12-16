@@ -1,24 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, deployApi, type Plan, type ReleaseStatus, type SLOConfig } from "@swiss/lib/api";
+import { api, deployApi, type Plan, type ReleaseStatus } from "@swiss/lib/api";
 import { EMPTY, formFromPlan, planRequest } from "./deployment-settings";
-import { applySLO, liveSLO, previewSLO, readSLO, sloChange, upgradeSLO } from "./slo-plan";
-import { extraSpec, replicaSpec, validReplicaRange } from "../replicaBounds";
+import { applySLO, previewSLO, readSLO, sloChange, upgradeSLO } from "./slo-plan";
+import { extraSpec, replicaBounds, replicaSpec, validReplicaRange } from "../replicaBounds";
 import { parseValues } from "./override-yaml";
 
-function snapshot(live: SLOConfig = { found: true, ...replicaSpec(1) }) {
+function snapshot() {
   const plan: Plan = {
     apiVersion: "v1", release: { name: "m", namespace: "ns" },
     source: { model: "q", version: "2.0.0", variant: "v" },
     engine: "sglang", profile: "site", chart: { name: "sglang", version: "1.0.0" },
     hash: "old", layers: {
       derived: { model: { gpuResource: "vendor/gpu" } },
-      form: { serviceId: "m", scaler: { enabled: true, minReplicas: 2, maxReplicas: 6 },
-        model: { localPath: "/weights" }, sloRequirement: { enabled: true } },
+      form: { serviceId: "m", scaler: { enabled: true },
+        model: { localPath: "/weights" }, sloRequirement: { enabled: true, extraSpec: replicaSpec(2, 6) } },
       edit: { extraArgs: ["--foo"] },
     },
   };
   const status = { exists: true, revision: 3, backend: "helm" } as ReleaseStatus;
-  return { plan, status, live, config: live };
+  return { plan, status, config: { found: true, ...replicaSpec(2, 6) } };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -36,81 +36,79 @@ describe("replica inputs", () => {
     expect(validReplicaRange("1", "bad")).toBe(false);
   });
 
-  it("upgrades legacy bounds with live changes, preserving metrics, custom fields and unrelated YAML", () => {
+  it("uses only SLO replica fields even when an old scaler has limits", () => {
     const { plan } = snapshot();
-    plan.layers.edit.sloRequirement = { extraSpec: { future: true, ttftMs: 18 } };
-    const seed = upgradeSLO(plan, { found: true, ...replicaSpec(1, 5), priority: 4 });
+    const scaler = { enabled: true, minReplicas: 1, maxReplicas: 8 };
+    expect(replicaBounds({ scaler })).toEqual({ min: undefined, max: undefined });
+    plan.layers.form.scaler = scaler;
+    plan.layers.form.sloRequirement = { enabled: true, extraSpec: replicaSpec(2) };
+    const form = formFromPlan(upgradeSLO(plan));
+    expect(form).toMatchObject({ scaler: true, scalerMin: "2", scalerMax: "" });
+    const request = planRequest(form, { model: "q", fromRelease: "m", formLayer: plan.layers.form });
+    expect(request.overrides?.scaler).toEqual({ enabled: true });
+    expect(extraSpec(request.overrides!)).toEqual(replicaSpec(2));
+  });
+
+  it("updates SLO bounds from current YAML without losing unrelated values", () => {
+    const { plan } = snapshot();
+    plan.layers.edit.sloRequirement = { extraSpec: { ...replicaSpec(undefined, 5), future: true, ttftMs: 18 } };
+    const seed = upgradeSLO(plan);
     const form = formFromPlan(seed);
     expect(form).toMatchObject({ scalerMin: "2", scalerMax: "5" });
     const request = planRequest({ ...form, scalerMax: "8" }, { model: "q", fromRelease: "m", formLayer: seed.layers.form });
-    expect(request.overrides?.scaler).toEqual({ enabled: true });
-    expect(extraSpec(request.overrides!)).toEqual({ ...replicaSpec(2, 8), priority: 4, future: true, ttftMs: 18 });
+    expect(extraSpec(request.overrides!)).toEqual({ ...replicaSpec(2, 8), future: true, ttftMs: 18 });
     expect(parseValues(request.editsYAML!)).toEqual({ extraArgs: ["--foo"] });
-    expect(plan.layers.form.scaler).toHaveProperty("maxReplicas", 6);
-  });
-
-  it("migrates legacy YAML bounds when no live SLO exists and lets the form replace them", () => {
-    const { plan } = snapshot();
-    plan.layers.form.scaler = { enabled: false };
-    plan.layers.edit.scaler = { enabled: true, minReplicas: 2, maxReplicas: 6, custom: "keep" };
-    const seed = upgradeSLO(plan);
-    const form = formFromPlan(seed);
-    expect(form).toMatchObject({ scaler: true, scalerMin: "2", scalerMax: "6" });
-    const request = planRequest({ ...form, scalerMax: "4" }, { model: "q", fromRelease: "m", formLayer: seed.layers.form });
-    expect(extraSpec(request.overrides!)).toEqual(replicaSpec(2, 4));
-    expect(parseValues(request.editsYAML!)).toEqual({ extraArgs: ["--foo"], scaler: { custom: "keep" } });
-    expect(plan.layers.edit.scaler).toHaveProperty("maxReplicas", 6);
-  });
-
-  it("keeps fixed releases fixed while importing a live-only ceiling", () => {
-    const { plan } = snapshot();
-    plan.layers.form = { scaler: { enabled: false }, replicaCount: 2 };
-    const seed = upgradeSLO(plan, { found: true, ...replicaSpec(1, 4) });
-    const request = planRequest(formFromPlan(seed), { model: "q", fromRelease: "m", formLayer: seed.layers.form });
-    expect(request.overrides).toMatchObject({ scaler: { enabled: false }, replicaCount: 2,
-      sloRequirement: { enabled: true, extraSpec: replicaSpec(undefined, 4) } });
+    expect(extraSpec(plan.layers.edit)).toHaveProperty("maximumDeployment.value", 5);
   });
 });
 
 describe("SLO upgrades", () => {
-  it("rejects ambiguous live requirements and release identity mismatches", async () => {
+  it("rejects release identity mismatches", async () => {
     const { plan, status } = snapshot();
-    const ref = { kind: "LLMSLORequirement", name: "m", namespace: "ns", apiVersion: "v1" };
-    expect(() => liveSLO({ objects: [{ ref }, { ref: { ...ref, name: "another" } }] })).toThrow("Multiple");
     vi.spyOn(api, "releasePlan").mockResolvedValue(plan);
     vi.spyOn(api, "status").mockResolvedValue(status);
-    vi.spyOn(api, "objects").mockResolvedValue({ objects: [] });
     await expect(readSLO("other", "m")).rejects.toThrow("Release changed");
   });
 
-  it("reads the release CR and preserves intermediate priority and ranges on save", async () => {
+  it("does not enable a disabled SLO through reset", async () => {
     const { plan, status } = snapshot();
-    const ranges = [{ contextLengthRangeLow: 100, metrics: [{ type: "avg", threshold: 1 }] }];
+    plan.layers.edit.sloRequirement = { enabled: false };
     vi.spyOn(api, "releasePlan").mockResolvedValue(plan);
     vi.spyOn(api, "status").mockResolvedValue(status);
-    vi.spyOn(api, "objects").mockResolvedValue({ objects: [{
-      ref: { kind: "LLMSLORequirement", name: "m", namespace: "ns", apiVersion: "v1" },
-      live: { spec: { serviceId: "m", priority: 5, ...replicaSpec(1, 8), ttft: { ranges } } },
-    }] });
+    const compose = vi.spyOn(deployApi, "plan");
     const current = await readSLO("ns", "m");
-    expect(current.config).toMatchObject(replicaSpec(2, 8));
+    await expect(previewSLO(current, null)).rejects.toThrow("No managed SLO");
+    expect(compose).not.toHaveBeenCalled();
+  });
+
+  it("reads the Plan and preserves intermediate priority and ranges on save", async () => {
+    const { plan, status } = snapshot();
+    const ranges = [{ contextLengthRangeLow: 100, metrics: [{ type: "avg", threshold: 1 }] }];
+    plan.layers.edit.sloRequirement = { extraSpec: { ...replicaSpec(undefined, 8), priority: 5, ttft: { ranges } } };
+    vi.spyOn(api, "releasePlan").mockResolvedValue(plan);
+    vi.spyOn(api, "status").mockResolvedValue(status);
+    const objects = vi.spyOn(api, "objects");
+    const slo = vi.spyOn(deployApi, "slo");
+    const current = await readSLO("ns", "m");
+    expect(objects).not.toHaveBeenCalled();
+    expect(slo).not.toHaveBeenCalled();
+    expect(current.config).toMatchObject({ ...replicaSpec(2, 8), priority: 5 });
     const metrics = [{ type: "p95", threshold: 0.5 }];
     const { request } = sloChange(current, { highPriority: false, ttft: { default: { metrics } } });
     expect(request).toMatchObject({ namespace: "ns", fromRelease: "m", version: "2.0.0", chartVersion: "1.0.0",
       gpuResource: "vendor/gpu", overrides: { model: { localPath: "/weights" } } });
     expect(extraSpec(request.overrides!)).toEqual({ ...replicaSpec(2, 8), priority: 5, ttft: { ranges, default: { metrics } } });
-    expect(parseValues(request.editsYAML!)).toEqual(plan.layers.edit);
+    expect(parseValues(request.editsYAML!)).toEqual({ extraArgs: ["--foo"] });
   });
 
-  it("requires a reviewed adoption before resetting live-only Helm fields", () => {
-    const current = snapshot({ found: true, ...replicaSpec(1, 4), otps: { default: { metrics: [] } } });
-    const first = sloChange(current, null);
-    expect(first.adopt).toBe(true);
-    expect(extraSpec(first.request.overrides!)).toHaveProperty("maximumDeployment.value", 4);
-    const second = sloChange({ ...current, plan: first.expected }, null);
-    expect(second.adopt).toBe(false);
-    expect(extraSpec(second.request.overrides!)).toEqual({ priority: 0, ...replicaSpec(1) });
-    expect(second.request.overrides?.scaler).toEqual({ enabled: true });
+  it("resets managed fields in one plan and keeps unrelated settings and the original intact", () => {
+    const current = snapshot();
+    current.plan.layers.edit.sloRequirement = { extraSpec: { priority: 5, future: true, otps: { default: { metrics: [] } } } };
+    const original = structuredClone(current.plan);
+    const { request } = sloChange(current, null);
+    expect(extraSpec(request.overrides!)).toEqual({ priority: 0, ...replicaSpec(1), future: true });
+    expect(request.overrides?.scaler).toEqual({ enabled: true });
+    expect(current.plan).toEqual(original);
   });
 
   it.each([null, { highPriority: true }])("reviews before applying with the exact revision for %j", async edit => {

@@ -34,27 +34,22 @@ function useSLOForm(namespace: string, release: string, onSaved?: () => void, sl
   const [draft, setForm] = useState<Draft | null>(null);
   const form = inherited ? stored : draft ?? stored;
   const preview = useMutation({
-    mutationFn: ({ reset, snapshot = query.data! }: { reset: boolean; snapshot?: Awaited<ReturnType<typeof readSLO>> }) =>
-      previewSLO(snapshot, reset ? null : editOf(form!)),
+    mutationFn: ({ reset }: { reset: boolean }) =>
+      previewSLO(query.data!, reset ? null : editOf(form!)),
     onError: error => toast.error(messageOf(error)),
   });
   const apply = useMutation({
     mutationFn: () => applySLO(preview.data!),
     onSuccess: async () => {
-      const { adopt, reset } = preview.data!;
+      const { reset } = preview.data!;
       preview.reset();
       setForm(null);
       void followWrite(qc, namespace, release);
       for (const key of ["status", "revisions", "releasePlan", "release-plan", "runs", "deployments", "slo"])
         void qc.invalidateQueries({ queryKey: [key] });
-      const refreshed = await query.refetch();
-      if (adopt) {
-        toast.success(t("slo.imported"));
-        if (refreshed.isSuccess) preview.mutate({ reset: true, snapshot: refreshed.data });
-      } else {
-        toast.success(t("slo.applied"));
-        if (!reset) onSaved?.();
-      }
+      await query.refetch();
+      toast.success(t("slo.applied"));
+      if (!reset) onSaved?.();
     },
     onError: error => toast.error(messageOf(error)),
   });
@@ -280,12 +275,11 @@ function SLOFields({ f, canEdit }: { f: SLOForm; canEdit: boolean }) {
   const review = f.preview.data;
   if (review && canEdit) return (
     <div className="space-y-3 py-3">
-      <p className="text-sm font-medium">{t(review.adopt ? "slo.import" : review.reset ? "slo.reset" : "slo.preview")} · Revision {review.diff.revision}</p>
-      {review.adopt && <p className="text-sm">{t("slo.importHint")}</p>}
+      <p className="text-sm font-medium">{t(review.reset ? "slo.reset" : "slo.preview")} · Revision {review.diff.revision}</p>
       <DiffView output={review.diff.output} />
       <div className="flex justify-end gap-2">
         <Button variant="outline" disabled={f.busy} onClick={() => f.preview.reset()}>{t("slo.back")}</Button>
-        <Button disabled={f.busy} onClick={() => f.apply.mutate()}>{t(review.adopt ? "slo.import" : "slo.apply")}</Button>
+        <Button disabled={f.busy} onClick={() => f.apply.mutate()}>{t("slo.apply")}</Button>
       </div>
     </div>
   );
@@ -405,7 +399,6 @@ interface Draft {
 }
 
 export function draftOf(data: SLOConfig): Draft {
-  // swissd sends both; highPriority is what the SLO server actually stored.
   return {
     highPriority: data.highPriority ?? (data.priority ?? 0) >= 10,
     minType: data.minimumDeployment?.type || "replica",

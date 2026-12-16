@@ -6,6 +6,7 @@ import type {
   InferenceMemberConfigContext,
   InferenceMemberConfigEditorProps,
 } from "../../memberConfigTypes";
+import { replicaSpec } from "../../replicaBounds";
 import { mergeValues, parseValues } from "../override-yaml";
 import en from "../locales/en-US.json";
 import zh from "../locales/zh-CN.json";
@@ -494,7 +495,7 @@ describe("MemberConfigEditor", () => {
   ])("restores autoscaling when the saved GPU range is a single value (max=$max)", async ({ max, expected }) => {
     const { props, compose } = fixture();
     props.initialPlan = await compose({
-      overrides: { scaler: { enabled: true, minReplicas: 1, maxReplicas: max } },
+      overrides: { scaler: { enabled: true }, sloRequirement: { enabled: true, extraSpec: replicaSpec(1, max) } },
     });
     await mount(props);
     await act(async () => button(sections.scale).click());
