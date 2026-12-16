@@ -1492,12 +1492,12 @@ export function WizardYamlWorkspace({
     if (!source?.data) return { text: "", error: parsed.error };
     if (parsed.error || !parsed.values) return { text: "", error: parsed.error };
     try {
-      const merged = valuesYaml(mergeValues(parseValues(source.data.overrides), parsed.values));
+      const merged = valuesYaml(mergeValues(parseValues(source.data.overrides), source.resolveCustom?.(parsed.values) ?? parsed.values));
       return { text: computedYaml(source.data.defaults, merged), error: undefined };
     } catch (err) {
       return { text: "", error: err instanceof Error ? err.message : String(err) };
     }
-  }, [source?.data, draft, parsed]);
+  }, [source?.data, source?.resolveCustom, parsed]);
 
   const keys = useMemo(() => (parsed.keys.length ? parsed.keys : keyLines(defaultText)), [parsed.keys, defaultText]);
 
@@ -1506,7 +1506,7 @@ export function WizardYamlWorkspace({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
-          <p className="text-xs text-muted-foreground">{t("deploy.overrides.warning")}</p>
+          <p className="text-xs text-muted-foreground">{t("deploy.overrides.arrayHint")}</p>
         </div>
         <div className="flex items-center gap-2">
           <Badge variant="info">{engine || "-"}</Badge>

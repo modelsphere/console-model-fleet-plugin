@@ -6,6 +6,7 @@ import { createApi, planValues, type Transport } from "./api";
 import { QuickCreate } from "./QuickCreate";
 import { mockTransport, newMockState } from "../preview/data";
 import { setLocale } from "./inferences/test-support/i18n";
+import { parseValues } from "./inferences/override-yaml";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -769,4 +770,90 @@ it("keeps replica changes visible in custom YAML after returning to step two", a
   expect(field("固定副本数")?.value).toBe("2");
   await click("编辑 YAML");
   expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+});
+
+it("uses the same default-first arrays in the YAML preview and Swiss request, keeping the draft sparse", async () => {
+  const defaults = [
+    "engine:", "  flags: [--base, --shared, --base]",
+    "tolerations:", "  - key: inherited", "    operator: Exists",
+    "untouched: [left, left]",
+  ].join("\n");
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "untouched: [from-site]\n" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  await click("高级编辑");
+  const text = [
+    "engine:", "  flags: [--shared, --mine, --mine]",
+    "tolerations:", "  - key: custom", "    operator: Exists",
+    "  - operator: Exists", "    key: inherited",
+  ].join("\n");
+  await input("自定义配置", text);
+  const preview = () => container.querySelector('section[aria-label="最终配置"]')?.textContent ?? "";
+  await ready(() => expect(preview()).toContain("--mine"));
+  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--base", "--shared", "--mine"]);
+  expect(preview().match(/inherited|custom/g)).toEqual(["inherited", "custom"]);
+  expect(preview()).toContain("from-site");
+  expect(field("自定义配置")?.value).toBe(text);
+  await click("编辑 YAML");
+  await click("编辑 YAML");
+  expect(field("自定义配置")?.value).not.toContain("--base");
+  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--base", "--shared", "--mine"]);
+  await click("编辑 YAML");
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  const manual = parseValues(String(request?.editsYAML));
+  expect(manual.engine).toEqual({ flags: ["--base", "--shared", "--mine"] });
+  expect(manual).not.toHaveProperty("untouched");
+  expect(manual).not.toHaveProperty("tolerations");
+  expect(request?.overrides).toMatchObject({ tolerations: [
+    { key: "inherited", operator: "Exists" }, { key: "custom", operator: "Exists" },
+  ] });
+});
+
+it("waits for missing array defaults, then revalidates the same custom draft after retry", async () => {
+  let attempts = 0;
+  const test = harness(false, base => async (path, init) => {
+    if (!path.includes("/v2/compose?")) return base(path, init);
+    if (++attempts === 1) return Response.json({ error: "chart unavailable" }, { status: 502 });
+    return Response.json({ helmValues: { defaults: "extraArgs: [--base]", overrides: "" } });
+  });
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  await ready(() => expect(container.textContent).toContain("chart unavailable"));
+  await click("高级编辑");
+  await input("自定义配置", "extraArgs: [--mine, --mine]");
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(true));
+  await click("加载 chart values");
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(parseValues(String(request?.editsYAML)).extraArgs).toEqual(["--base", "--mine"]);
+});
+
+it("does not append default peers to a form-generated list when editing another YAML key", async () => {
+  const defaults = "modelRoute:\n  nginx:\n    peers:\n      - use: chart-peer\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("访问与运行保障");
+  await input("后端并发上限", "24");
+  await click("编辑 YAML");
+  const generated = field("自定义配置")!.value;
+  expect(generated).toContain("maxConcurrency: 24");
+  await click("高级编辑");
+  await input("自定义配置", generated + "extraArgs: [--custom]\n");
+  const final = container.querySelector('section[aria-label="最终配置"]')!.textContent;
+  expect(final).toContain("maxConcurrency");
+  expect(final).not.toContain("chart-peer");
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(request?.overrides).toMatchObject({ modelRoute: { nginx: { peers: [
+    { use: "backend", maxConcurrency: 24 }, { use: "backend-svc" },
+  ] } } });
 });

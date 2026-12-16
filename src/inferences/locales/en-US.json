@@ -833,6 +833,8 @@
       "length": "At most 53 characters"
     },
     "overrides": {
+      "arrayHint": "Custom items follow the default array items. Only the first occurrence of each identical item is kept. Manual overrides persist across upgrades.",
+      "arrayLoadError": "Reload the defaults in Edit YAML to merge custom arrays.",
       "editYaml": "Edit YAML",
       "advanced": "Advanced editing",
       "warning": "Overrides take precedence over form, recipe and site values across upgrades. Lists are replaced in full.",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys } from "./override-yaml";
+import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, withDefaultArrays } from "./override-yaml";
 
 const defaults = `# Engine replicas.
 replicaCount: 1
@@ -153,5 +153,42 @@ describe("mergeValues", () => {
       },
       changes: 1,
     });
+  });
+});
+
+describe("member custom arrays", () => {
+  it("unions nested arrays in first-seen order and compares objects by content", () => {
+    const defaults = {
+      flags: [1, "1", false, 1],
+      engine: { env: [{ name: "A", value: { items: [1, 2] } }], unused: ["x"] },
+    };
+    const custom = {
+      flags: [false, null, 2, null],
+      engine: { env: [
+        { value: { items: [1, 2] }, name: "A" },
+        { name: "A", value: { items: [2, 1] } },
+        { name: "B" }, { name: "B" },
+      ] },
+    };
+    const result = withDefaultArrays(custom, defaults);
+    expect(result).toEqual({
+      flags: [1, "1", false, null, 2],
+      engine: { env: [
+        { name: "A", value: { items: [1, 2] } },
+        { name: "A", value: { items: [2, 1] } },
+        { name: "B" },
+      ] },
+    });
+    expect(withDefaultArrays(result, defaults)).toEqual(result);
+    expect(custom.flags).toEqual([false, null, 2, null]);
+    expect(defaults.flags).toEqual([1, "1", false, 1]);
+  });
+
+  it("limits merging to paths with arrays on both sides, preserving Helm deletion and replacement elsewhere", () => {
+    const defaults = { keep: ["a"], empty: [], drop: ["old"], scalar: ["x"], other: "old", untouched: ["base"] };
+    const custom = { keep: [], empty: [1, 1], drop: null, scalar: 1, other: [1, 1], added: ["a", "a"] };
+    expect(withDefaultArrays(custom, defaults)).toEqual({ ...custom, keep: ["a"], empty: [1] });
+    expect(withDefaultArrays(custom)).toEqual(custom);
+    expect(mergeValues(defaults, custom).keep).toEqual([]);
   });
 });

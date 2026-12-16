@@ -554,7 +554,7 @@ export function mockTransport(
         const request = body as SwissPlanRequest;
         const variant = models.find(item => item.name === request.model)?.variants.find(item => item.id === request.variant);
         if (!variant) return error(404, "配方不存在");
-        return json({ helmValues: { defaults: "replicaCount: 1\nserviceMonitor:\n  enabled: false\n", overrides: JSON.stringify({ model: { gpus: variant.requires.gpus, localPath: request.localPath } }) } });
+        return json({ helmValues: { defaults: "replicaCount: 1\nserviceMonitor:\n  enabled: false\nimagePullSecrets:\n  - name: preview-registry\n", overrides: JSON.stringify({ model: { gpus: variant.requires.gpus, localPath: request.localPath } }) } });
       }
       case "plans": {
         if (!state.hasStore) return error(503, "Swiss 计划库暂不可用");
