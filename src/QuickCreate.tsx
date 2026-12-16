@@ -14,6 +14,7 @@ import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight
 import { buildExecutionSteps } from "./executionSteps";
 import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type ModelStoreConfig, type SwissNode, type SwissPlanRequest } from "./api";
 import {
+  allowedHostnamesFromPlanValues,
   assessMemberWeightAvailability,
   DEFAULT_MODEL_LABEL_PREFIX,
   deriveModelLabelFromLocalPath,
@@ -23,6 +24,7 @@ import {
   normalizeModelPath,
   resolveModelWeightLabel,
   type MemberWeightAvailability,
+  type WeightCandidateNode,
 } from "./modelStore";
 import {
   getModelDownloadSource,
@@ -961,6 +963,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [problem, setProblem] = useState("");
   const [persistenceError, setPersistenceError] = useState("");
   const inFlight = useRef(false);
+  const submitting = useRef(false);
   const operation = useRef<AbortController>(null);
   const mounted = useRef(false);
   const completedId = useRef<string>(undefined);
@@ -1675,8 +1678,18 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       if (!row) continue;
       const finalPath = planWeightPath(member.plan) || member.planRequest.localPath || "";
       if (!finalPath) continue;
+      const finalValues = planValues(member.plan);
+      const allowedHostnames = allowedHostnamesFromPlanValues(finalValues);
+      const draftPinnedNode = drafts[row.group.id]?.capabilities?.pinnedNode?.name;
       const compatibleNodes = clusterNodes
-        .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === row.group.product)
+        .filter((node) => {
+          if (!node.Name || !node.Ready || !node.Schedulable || node.GPUs <= 0 || node.GPUProduct !== row.group.product) {
+            return false;
+          }
+          if (draftPinnedNode && node.Name !== draftPinnedNode) return false;
+          if (allowedHostnames && !allowedHostnames.has(node.Name)) return false;
+          return true;
+        })
         .map((node) => ({ name: node.Name!, gpus: node.GPUs, freeGpus: node.gpusFree }));
       if (!compatibleNodes.length) continue;
       const maxGpusPerNode = Math.max(...compatibleNodes.map((n) => n.gpus), 1);
@@ -1685,6 +1698,28 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         recipeUnitNodes(row.recipe),
         Math.ceil(minCards / maxGpusPerNode),
       );
+      const effectiveSelection = {
+        groupId: row.group.id,
+        recipeId: member.selection?.recipeId ?? row.selection.recipeId,
+        recipeVersion: member.selection?.recipeVersion ?? row.selection.recipeVersion,
+        minCards,
+        maxCards: minCards,
+      };
+      const canSatisfyNodes = (subset: readonly WeightCandidateNode[]) => {
+        if (!subset.length) return false;
+        const cardsByNode = subset.map((n) => n.gpus);
+        const freeByNode = subset.map((n) => (typeof n.freeGpus === "number" ? Math.max(0, n.freeGpus) : n.gpus));
+        const totalCards = cardsByNode.reduce((sum, v) => sum + v, 0);
+        const freeCards = freeByNode.reduce((sum, v) => sum + v, 0);
+        const constrainedGroup: GpuGroup = {
+          ...row.group,
+          cardsByNode,
+          freeByNode,
+          totalCards,
+          freeCards,
+        };
+        return !resourceRange(effectiveSelection, row.recipe, constrainedGroup).error;
+      };
       const assessment = assessMemberWeightAvailability({
         localPath: finalPath,
         modelDirs: modelStoreConfig.modelDirs,
@@ -1692,13 +1727,16 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         files: allModelFiles,
         compatibleNodes,
         neededNodes,
+        minFreeGpusPerNode: row.recipe.gpusPerNode,
+        minTotalFreeGpus: minCards,
+        canSatisfyNodes,
       });
       if (assessment) {
         results.push({ groupId: row.group.id, product: row.group.product, release: member.release, assessment });
       }
     }
     return results;
-  }, [preview, committedRows, modelStoreConfig, allModelFiles, clusterNodes]);
+  }, [preview, committedRows, drafts, modelStoreConfig, allModelFiles, clusterNodes]);
 
   const pendingAutoDownloads = useMemo(
     () =>
@@ -1719,7 +1757,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || !canCreate || resolvingVersion) return;
+    if (inFlight.current || submitting.current || !canCreate || resolvingVersion) return;
     if (step === 0) {
       if (selected && rows.length && !rows.some(({range}) => range.error)) goTo(1);
       return;
@@ -1741,25 +1779,33 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       return;
     }
     if (preview && !previewing) {
-      if (autoDownload && canAutoDownload && targetModel.source?.hf && selectedApi.triggerModelDownload) {
-        setDownloadNotice("");
-        const results = await Promise.allSettled(
-          pendingAutoDownloads.map(({ assessment }) =>
-            selectedApi.triggerModelDownload!({
-              source: downloadSource,
-              repo: targetModel.source!.hf,
-              nodes: assessment.recommendedDownloadNodes,
-              targetDir: assessment.rootDir,
-              targetSubdir: assessment.relPath,
-            }),
-          ),
-        );
-        const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-        if (failed.length > 0) {
-          setDownloadNotice(`自动触发模型下载失败（${errorMessage(failed[0].reason)}），服务将继续创建；可稍后在「模型文件」手动下载或上传权重。`);
+      submitting.current = true;
+      setWorking(true);
+      try {
+        if (autoDownload && canAutoDownload && targetModel.source?.hf && selectedApi.triggerModelDownload) {
+          setDownloadNotice("");
+          const results = await Promise.allSettled(
+            pendingAutoDownloads.map(({ assessment }) =>
+              selectedApi.triggerModelDownload!({
+                source: downloadSource,
+                repo: targetModel.source!.hf,
+                nodes: assessment.recommendedDownloadNodes,
+                targetDir: assessment.rootDir,
+                targetSubdir: assessment.relPath,
+              }),
+            ),
+          );
+          if (!mounted.current) return;
+          const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+          if (failed.length > 0) {
+            setDownloadNotice(`自动触发模型下载失败（${errorMessage(failed[0].reason)}），服务将继续创建；可稍后在「模型文件」手动下载或上传权重。`);
+          }
         }
+        await run(startExecution(preview, actor));
+      } finally {
+        submitting.current = false;
+        if (mounted.current && !inFlight.current) setWorking(false);
       }
-      await run(startExecution(preview, actor));
     }
   }
 
@@ -1884,7 +1930,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                                   {assessment.status === "downloading"
                                     ? ` 正在节点 ${assessment.downloadingNodes.join("、")} 下载，可直接创建服务，下载完成后将自动调度启动。`
                                     : assessment.readyNodes.length > 0
-                                      ? ` 当前仅在 ${assessment.readyNodes.join("、")} 就绪（需至少 ${assessment.neededNodes} 个节点）；建议下载或上传至 ${assessment.recommendedDownloadNodes.join("、")}。`
+                                      ? ` 当前仅在 ${assessment.readyNodes.join("、")} 就绪，但已有权重节点的空闲卡数或节点数不足以容纳本次部署；建议下载或上传至 ${assessment.recommendedDownloadNodes.join("、") || "其他可用节点"}。`
                                       : ` 在目标 GPU 节点尚未就绪${assessment.incompleteNodes.length ? `（${assessment.incompleteNodes.join("、")} 校验未完成）` : ""}；目标节点：${assessment.recommendedDownloadNodes.join("、") || "待分配"}。`}
                                 </p>
                               ))}

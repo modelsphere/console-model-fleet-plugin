@@ -642,6 +642,12 @@ export function deriveModelLabelFromLocalPath(
   };
 }
 
+export interface WeightCandidateNode {
+  name: string;
+  gpus: number;
+  freeGpus?: number;
+}
+
 export interface MemberWeightAvailability {
   status: "ready" | "downloading" | "missing" | "insufficient";
   localPath: string;
@@ -655,8 +661,61 @@ export interface MemberWeightAvailability {
   missingNodes: string[];
   /** Minimum nodes needed to satisfy the member's minCards / topology. */
   neededNodes: number;
-  /** Recommended nodes to download weights onto to satisfy neededNodes. */
+  /** Recommended nodes to download weights onto to satisfy neededNodes and usable GPU capacity. */
   recommendedDownloadNodes: string[];
+}
+
+/**
+ * Extracts allowed kubernetes.io/hostname values from rendered plan values
+ * (top-level nodeSelector and/or required nodeAffinity hostname expressions).
+ * Returns undefined when no hostname restriction is present.
+ */
+export function allowedHostnamesFromPlanValues(values: Record<string, unknown> | undefined): Set<string> | undefined {
+  if (!isPlainRecord(values)) return undefined;
+  let allowed: Set<string> | undefined;
+
+  if (isPlainRecord(values.nodeSelector)) {
+    const pinned = values.nodeSelector["kubernetes.io/hostname"];
+    if (typeof pinned === "string" && pinned.trim()) {
+      allowed = new Set([pinned.trim()]);
+    }
+  }
+
+  if (isPlainRecord(values.affinity) && isPlainRecord(values.affinity.nodeAffinity)) {
+    const req = values.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution;
+    if (isPlainRecord(req) && Array.isArray(req.nodeSelectorTerms) && req.nodeSelectorTerms.length > 0) {
+      const union = new Set<string>();
+      let everyTermConstrained = true;
+      for (const term of req.nodeSelectorTerms) {
+        if (!isPlainRecord(term) || !Array.isArray(term.matchExpressions)) {
+          everyTermConstrained = false;
+          break;
+        }
+        const hostExprs = term.matchExpressions.filter(
+          (expr): expr is { key: string; operator: string; values?: unknown[] } =>
+            isPlainRecord(expr) && expr.key === "kubernetes.io/hostname" && expr.operator === "In" && Array.isArray(expr.values),
+        );
+        if (!hostExprs.length) {
+          everyTermConstrained = false;
+          break;
+        }
+        // Multiple hostname In expressions within one term are ANDed.
+        let termHosts: Set<string> | undefined;
+        for (const expr of hostExprs) {
+          const vals = new Set(
+            (expr.values ?? []).filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()),
+          );
+          termHosts = termHosts ? new Set([...termHosts].filter((h) => vals.has(h))) : vals;
+        }
+        for (const h of termHosts ?? []) union.add(h);
+      }
+      if (everyTermConstrained) {
+        allowed = allowed ? new Set([...allowed].filter((h) => union.has(h))) : union;
+      }
+    }
+  }
+
+  return allowed;
 }
 
 export function assessMemberWeightAvailability(input: {
@@ -664,8 +723,11 @@ export function assessMemberWeightAvailability(input: {
   modelDirs: readonly string[];
   labelPrefix?: string;
   files: readonly DownloadedModelFile[];
-  compatibleNodes: readonly { name: string; gpus: number; freeGpus?: number }[];
+  compatibleNodes: readonly WeightCandidateNode[];
   neededNodes?: number;
+  minFreeGpusPerNode?: number;
+  minTotalFreeGpus?: number;
+  canSatisfyNodes?: (nodes: readonly WeightCandidateNode[]) => boolean;
 }): MemberWeightAvailability | undefined {
   const derived = deriveModelLabelFromLocalPath(input.localPath, input.modelDirs, input.labelPrefix, { strictOrgName: true });
   if (!derived) return undefined;
@@ -683,43 +745,62 @@ export function assessMemberWeightAvailability(input: {
     }
   }
 
-  const readyNodes: string[] = [];
-  const downloadingNodes: string[] = [];
+  const readyNodeObjs: WeightCandidateNode[] = [];
+  const downloadingNodeObjs: WeightCandidateNode[] = [];
   const incompleteNodes: string[] = [];
-  const missingCandidates: { name: string; gpus: number; freeGpus: number }[] = [];
+  const missingNodeObjs: WeightCandidateNode[] = [];
 
   for (const node of input.compatibleNodes) {
     const rec = byNode.get(node.name);
     const state = (rec?.state ?? "").toLowerCase();
     if (rec && state === "ready" && rec.eligible !== false) {
-      readyNodes.push(node.name);
+      readyNodeObjs.push(node);
     } else if (rec && (state === "downloading" || state === "queued" || state === "verifying" || state === "pending")) {
-      downloadingNodes.push(node.name);
+      downloadingNodeObjs.push(node);
     } else {
       if (rec && (state === "incomplete" || state === "failed")) {
         incompleteNodes.push(node.name);
       }
-      missingCandidates.push({ name: node.name, gpus: node.gpus, freeGpus: node.freeGpus ?? node.gpus });
+      missingNodeObjs.push(node);
     }
   }
 
-  missingCandidates.sort((a, b) => b.freeGpus - a.freeGpus || b.gpus - a.gpus || a.name.localeCompare(b.name));
-  const missingNodes = missingCandidates.map((n) => n.name);
+  const freeOf = (node: WeightCandidateNode) => node.freeGpus ?? node.gpus;
+  missingNodeObjs.sort((a, b) => freeOf(b) - freeOf(a) || b.gpus - a.gpus || a.name.localeCompare(b.name));
+
+  const readyNodes = readyNodeObjs.map((n) => n.name);
+  const downloadingNodes = downloadingNodeObjs.map((n) => n.name);
+  const missingNodes = missingNodeObjs.map((n) => n.name);
   const needed = Math.max(1, input.neededNodes ?? 1);
+  const minPerNode = Math.max(1, input.minFreeGpusPerNode ?? 1);
+  const minTotal = Math.max(needed * minPerNode, input.minTotalFreeGpus ?? needed);
+
+  const satisfies =
+    input.canSatisfyNodes ??
+    ((subset: readonly WeightCandidateNode[]) => {
+      const usable = subset.filter((n) => freeOf(n) >= minPerNode);
+      const totalFree = usable.reduce((sum, n) => sum + freeOf(n), 0);
+      return usable.length >= needed && totalFree >= minTotal;
+    });
 
   let status: MemberWeightAvailability["status"];
-  if (readyNodes.length >= needed) {
-    status = "ready";
-  } else if (readyNodes.length + downloadingNodes.length >= needed) {
-    status = "downloading";
-  } else if (readyNodes.length > 0 || downloadingNodes.length > 0) {
-    status = "insufficient";
-  } else {
-    status = "missing";
-  }
+  const recommendedDownloadNodes: string[] = [];
 
-  const deficit = Math.max(0, needed - readyNodes.length - downloadingNodes.length);
-  const recommendedDownloadNodes = deficit > 0 ? missingNodes.slice(0, deficit) : [];
+  if (satisfies(readyNodeObjs)) {
+    status = "ready";
+  } else if (satisfies([...readyNodeObjs, ...downloadingNodeObjs])) {
+    status = "downloading";
+  } else {
+    status = readyNodeObjs.length > 0 || downloadingNodeObjs.length > 0 ? "insufficient" : "missing";
+    const candidatePool = missingNodeObjs.filter((n) => freeOf(n) > 0);
+    const fallbackPool = candidatePool.length > 0 ? candidatePool : missingNodeObjs;
+    const accumulated: WeightCandidateNode[] = [...readyNodeObjs, ...downloadingNodeObjs];
+    for (const candidate of fallbackPool) {
+      accumulated.push(candidate);
+      recommendedDownloadNodes.push(candidate.name);
+      if (satisfies(accumulated)) break;
+    }
+  }
 
   return {
     status,

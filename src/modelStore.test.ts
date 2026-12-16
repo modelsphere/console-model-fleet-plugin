@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowedHostnamesFromPlanValues,
   assessMemberWeightAvailability,
   deriveModelLabelFromLocalPath,
   encodeModelLabelKey,
@@ -576,5 +577,61 @@ describe("resolveModelWeightLabel", () => {
       readyNodes: ["h100-1"],
       recommendedDownloadNodes: ["h100-2"],
     });
+
+    // Fully occupied ready node (0 free GPUs) + empty node without weights -> must NOT report ready; recommends empty node.
+    const occupiedReady = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B",
+      modelDirs: ["/mnt/disk0/models"],
+      labelPrefix: "model.modelsphere.dev",
+      compatibleNodes: [
+        { name: "h100-occupied", gpus: 8, freeGpus: 0 },
+        { name: "h100-empty", gpus: 8, freeGpus: 8 },
+      ],
+      files: [
+        {
+          key: "Qwen-Qwen3.6-35B-A3B-1bd979b4",
+          name: "Qwen/Qwen3.6-35B-A3B",
+          source: "Local",
+          node: "h100-occupied",
+          state: "ready",
+          eligible: true,
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3.6-35B-A3B",
+        },
+      ],
+      neededNodes: 1,
+      minFreeGpusPerNode: 8,
+      minTotalFreeGpus: 8,
+    });
+    expect(occupiedReady).toMatchObject({
+      status: "insufficient",
+      readyNodes: ["h100-occupied"],
+      recommendedDownloadNodes: ["h100-empty"],
+    });
+  });
+
+  it("extracts pinned hostnames from plan nodeSelector and required nodeAffinity", () => {
+    expect(allowedHostnamesFromPlanValues({})).toBeUndefined();
+    expect([
+      ...(allowedHostnamesFromPlanValues({
+        nodeSelector: { "kubernetes.io/hostname": "gpu-h800-0" },
+      }) ?? []),
+    ]).toEqual(["gpu-h800-0"]);
+    expect([
+      ...(allowedHostnamesFromPlanValues({
+        affinity: {
+          nodeAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: {
+              nodeSelectorTerms: [
+                {
+                  matchExpressions: [
+                    { key: "kubernetes.io/hostname", operator: "In", values: ["gpu-h800-0", "gpu-h800-1"] },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      }) ?? []),
+    ]).toEqual(["gpu-h800-0", "gpu-h800-1"]);
   });
 });

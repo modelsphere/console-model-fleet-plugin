@@ -832,6 +832,69 @@ it("does not block creation when weights are missing, attaches deterministic lab
   )).toBe(true);
 }, 15_000);
 
+it("guards duplicate submit while auto-download is pending and honors pinned-node constraints for download targets", async () => {
+  localStorage.clear();
+  const downloadRequests: Record<string, unknown>[] = [];
+  let releaseDownload!: () => void;
+  const downloadGate = new Promise<void>((resolve) => {
+    releaseDownload = resolve;
+  });
+
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.endsWith("/nodes")) {
+      const response = await base(path, init);
+      const payload = await response.json();
+      // Give gpu-h800-1 more free GPUs than pinned gpu-h800-0 so an unpinned sort would pick gpu-h800-1.
+      payload.nodes = payload.nodes.map((node: { GPUProduct: string; gpusFree?: number }, index: number) => ({
+        ...node,
+        gpusFree: index === 0 ? 4 : index === 1 ? 8 : node.gpusFree,
+      }));
+      return Response.json(payload);
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({
+        modelDirs: ["/mnt/disk0/models"],
+        labelPrefix: "model.modelsphere.dev",
+        downloaderEnabled: true,
+      });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      if (init?.method === "POST") {
+        downloadRequests.push(JSON.parse(String(init.body)));
+        await downloadGate;
+        return Response.json({ key: "Qwen-Qwen3-8B-pinned", status: "queued" }, { status: 201 });
+      }
+      return Response.json({ items: [] });
+    }
+    return base(path, init);
+  });
+
+  await mount(test, {
+    catalog: "models",
+    model: "qwen3-8b",
+    variant: "sglang-tp2-h800",
+    localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+    node: "gpu-h800-0",
+  });
+  await configure();
+  await review();
+
+  // First click starts slow download and immediately switches the submit button to disabled "正在处理…".
+  await click("创建模型服务");
+  await ready(() => expect(downloadRequests).toHaveLength(1));
+  expect(button("正在处理…").disabled).toBe(true);
+  // Attempting a second programmatic form submit while download is pending must be ignored.
+  await act(() => {
+    container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(downloadRequests).toHaveLength(1);
+  // Pinned node gpu-h800-0 must be the sole download target despite gpu-h800-1 having more free GPUs.
+  expect(downloadRequests[0].nodes).toEqual(["gpu-h800-0"]);
+
+  releaseDownload();
+  await ready(() => expect(test.completed).toHaveBeenCalledOnce());
+}, 15_000);
+
 it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {
   const originalConfirm = window.confirm;
   const nativeConfirm = vi.fn(() => {
