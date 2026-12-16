@@ -775,6 +775,7 @@ it("keeps replica changes visible in custom YAML after returning to step two", a
 it("uses the same default-first arrays in the YAML preview and Swiss request, keeping the draft sparse", async () => {
   const defaults = [
     "engine:", "  flags: [--base, --shared, --base]",
+    "  env:", "    - name: MODE", "      value: old-mode", "    - name: KEEP", "      value: keep-mode",
     "tolerations:", "  - key: inherited", "    operator: Exists",
     "untouched: [left, left]",
   ].join("\n");
@@ -787,6 +788,7 @@ it("uses the same default-first arrays in the YAML preview and Swiss request, ke
   await click("高级编辑");
   const text = [
     "engine:", "  flags: [--shared, --mine, --mine]",
+    "  env:", "    - name: MODE", "      value: new-mode", "    - name: ADD", "      value: add-mode",
     "tolerations:", "  - key: custom", "    operator: Exists",
     "  - operator: Exists", "    key: inherited",
   ].join("\n");
@@ -795,17 +797,22 @@ it("uses the same default-first arrays in the YAML preview and Swiss request, ke
   await ready(() => expect(preview()).toContain("--mine"));
   expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--base", "--shared", "--mine"]);
   expect(preview().match(/inherited|custom/g)).toEqual(["inherited", "custom"]);
+  expect(preview().match(/(?:old|new|keep|add)-mode/g)).toEqual(["new-mode", "keep-mode", "add-mode"]);
   expect(preview()).toContain("from-site");
   expect(field("自定义配置")?.value).toBe(text);
   await click("编辑 YAML");
   await click("编辑 YAML");
   expect(field("自定义配置")?.value).not.toContain("--base");
+  expect(field("自定义配置")?.value).not.toContain("keep-mode");
   expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--base", "--shared", "--mine"]);
   await click("编辑 YAML");
   await review();
   const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
   const manual = parseValues(String(request?.editsYAML));
-  expect(manual.engine).toEqual({ flags: ["--base", "--shared", "--mine"] });
+  expect(manual.engine).toEqual({
+    flags: ["--base", "--shared", "--mine"],
+    env: [{ name: "MODE", value: "new-mode" }, { name: "KEEP", value: "keep-mode" }, { name: "ADD", value: "add-mode" }],
+  });
   expect(manual).not.toHaveProperty("untouched");
   expect(manual).not.toHaveProperty("tolerations");
   expect(request?.overrides).toMatchObject({ tolerations: [

@@ -94,8 +94,17 @@ export function withDefaultArrays(custom: Values, defaults?: Values, formOnly?: 
     const formValue = formOnly?.[key];
     if (Array.isArray(original) && Array.isArray(value) && !sameValue(formValue, value)) {
       const merged: unknown[] = [];
+      const positions = new Map<unknown, number>();
       for (const item of [...original, ...value]) {
-        if (!merged.some(existing => sameValue(existing, item))) merged.push(item);
+        if (isMap(item) && Object.hasOwn(item, "name")) {
+          // Keep the first position, but take the whole last object so a
+          // custom env.value, for example, never inherits a default valueFrom.
+          const index = positions.get(item.name) ?? merged.length;
+          positions.set(item.name, index);
+          merged[index] = item;
+        } else if (!merged.some(existing => sameValue(existing, item))) {
+          merged.push(item);
+        }
       }
       return [key, merged];
     }
