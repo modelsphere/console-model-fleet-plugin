@@ -63,7 +63,7 @@ export function mergeValues(previous: Values, next: Values): Values {
   }));
 }
 
-function sameValue(previous: unknown, next: unknown): boolean {
+export function sameValue(previous: unknown, next: unknown): boolean {
   if (isMap(previous) && isMap(next)) return Object.keys(previous).length === Object.keys(next).length
     && Object.keys(previous).every((key) => Object.hasOwn(next, key) && sameValue(previous[key], next[key]));
   if (Array.isArray(previous) && Array.isArray(next)) return previous.length === next.length && previous.every((value, index) => sameValue(value, next[index]));
@@ -80,10 +80,10 @@ function changedValues(previous: Values, next: Values): Values {
   }));
 }
 
-function leaves(values: Values, prefix = ""): string[] {
+export function overrideKeys(values: Values, prefix = ""): string[] {
   return Object.entries(values).flatMap(([key, value]) => {
     const path = prefix ? `${prefix}.${key}` : key;
-    return isMap(value) && Object.keys(value).length ? leaves(value, path) : [path];
+    return isMap(value) && Object.keys(value).length ? overrideKeys(value, path) : [path];
   });
 }
 
@@ -91,7 +91,7 @@ function leaves(values: Values, prefix = ""): string[] {
 // final, merged into the overrides already there.
 export function overrideEdit(base: Values, edits: Values, final: Values): { edits: Values; changes: number } {
   const changes = changedValues(base, final);
-  return { edits: mergeValues(edits, changes), changes: leaves(changes).length };
+  return { edits: mergeValues(edits, changes), changes: overrideKeys(changes).length };
 }
 
 export interface KeyLine {
@@ -154,7 +154,7 @@ export function searchKeys(keys: KeyLine[], query: string, limit = 8): KeyLine[]
 // The overridden paths, undefined for invalid YAML.
 export function overridePaths(text: string): string[] | undefined {
   try {
-    return leaves(parseValues(text));
+    return overrideKeys(parseValues(text));
   } catch {
     return undefined;
   }

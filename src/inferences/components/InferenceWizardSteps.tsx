@@ -1470,23 +1470,26 @@ export function WizardOperationsStep({
 export function WizardYamlWorkspace({
   draft,
   onDraftChange,
+  onRetry,
   source,
   engine,
   chartLabel,
 }: {
   draft: string;
   onDraftChange: (text: string) => void;
+  onRetry?: () => void;
   source?: HelmValuesSource;
   engine: string;
   chartLabel: string;
 }) {
   const t = useT();
+  const [advanced, setAdvanced] = useState(false);
   const editorRef = useRef<YamlTextareaHandle>(null);
   const parsed = useMemo(() => readYaml(draft), [draft]);
 
   const defaultText = source?.data?.defaults ?? "";
   const finalPreview = useMemo(() => {
-    if (!source?.data) return { text: draft, error: parsed.error };
+    if (!source?.data) return { text: "", error: parsed.error };
     if (parsed.error || !parsed.values) return { text: "", error: parsed.error };
     try {
       const merged = valuesYaml(mergeValues(parseValues(source.data.overrides), parsed.values));
@@ -1503,7 +1506,7 @@ export function WizardYamlWorkspace({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
-          <p className="text-xs text-muted-foreground">{t("wizard.yaml.description")}</p>
+          <p className="text-xs text-muted-foreground">{t("deploy.overrides.warning")}</p>
         </div>
         <div className="flex items-center gap-2">
           <Badge variant="info">{engine || "-"}</Badge>
@@ -1516,7 +1519,10 @@ export function WizardYamlWorkspace({
       {(parsed.error || source?.error) && (
         <Alert variant="destructive">
           <TriangleAlert />
-          <AlertDescription>{parsed.error ?? source?.error?.message}</AlertDescription>
+          <AlertDescription>
+            {parsed.error ?? source?.error?.message}
+            {source?.error && onRetry && <Button size="xs" variant="outline" onClick={onRetry}>{t("deploy.overrides.load")}</Button>}
+          </AlertDescription>
         </Alert>
       )}
 
@@ -1537,10 +1543,19 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")}>
+        <section className="ms-wizard-yaml-pane" data-editable={advanced} aria-label={t("wizard.yaml.custom")}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
-            <div className="flex items-center gap-2"><Badge variant="info">{t("wizard.yaml.editable")}</Badge><CopyButton text={draft} label="复制自定义配置" /></div>
+            <div className="flex items-center gap-2">
+              {advanced ? (
+                <Badge variant="info">{t("wizard.yaml.editable")}</Badge>
+              ) : (
+                <Button type="button" size="xs" variant="outline" onClick={() => setAdvanced(true)}>
+                  {t("deploy.overrides.advanced")}
+                </Button>
+              )}
+              <CopyButton text={draft} label="复制自定义配置" />
+            </div>
           </div>
           <div className="flex min-h-0 flex-1 p-2">
             <YamlTextarea
@@ -1548,7 +1563,7 @@ export function WizardYamlWorkspace({
               aria-label={t("wizard.yaml.custom")}
               invalid={Boolean(parsed.error)}
               value={draft}
-              onChange={onDraftChange}
+              onChange={advanced ? onDraftChange : undefined}
               className="min-h-0 flex-1"
             />
           </div>
@@ -1563,7 +1578,7 @@ export function WizardYamlWorkspace({
             {finalPreview.text ? (
               <CodeBlock language="yaml" lineNumbers value={finalPreview.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
-              <p className="p-3 text-xs text-muted-foreground">{t("wizard.yaml.fixToPreview")}</p>
+              <p className="p-3 text-xs text-muted-foreground">{source?.data ? t("wizard.yaml.fixToPreview") : t(source?.loading ? "deploy.overrides.loading" : "deploy.overrides.notLoaded")}</p>
             )}
           </div>
         </section>

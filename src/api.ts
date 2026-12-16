@@ -386,6 +386,7 @@ export interface FleetApi {
   rawRecipeVersion?(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<InferenceModelResponse>;
   memberRecipe(source: SwissPlan["source"], signal?: AbortSignal): Promise<MemberRecipe>;
   previewMember(input: CreateInput, selection: GroupSelection, group: GpuGroup, recipe: Recipe, memberId: string, release: string, routeOverrides?: WizardData["routeOverrides"]): Promise<MemberPreview>;
+  helmValues?(request: SwissPlanRequest, signal?: AbortSignal): Promise<{ defaults: string; overrides: string }>;
   compose(request: SwissPlanRequest | SwissUpgradeRequest, signal?: AbortSignal): Promise<SwissPlan>;
   diff(planHash: string, signal?: AbortSignal): Promise<SwissDiff>;
   install(member: MemberWrite & { applyWith: ApplyWith }, note: string): Promise<SwissApplyResult>;
@@ -1296,6 +1297,13 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         diff: dryRun,
         applyWith,
       };
+    },
+    async helmValues(body, signal) {
+      const response = await request<{ helmValues?: unknown }>(
+        `${deployPrefix}/v2/compose?dryRun=true&dumpHelmValues=true`, { body, signal },
+      );
+      return swissObject<{ defaults: string; overrides: string }>(response?.helmValues, "Helm values",
+        data => isText(data.defaults) && isString(data.overrides));
     },
     compose,
     diff,

@@ -396,6 +396,9 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   await click("配置 H800");
   await click("编辑 YAML");
   expect(container.querySelector('.fleet-member-editor-instance:not([hidden]) [aria-label="配置章节"]')).toBeNull();
+  expect(field("自定义配置")?.readOnly).toBe(true);
+  await click("高级编辑");
+  expect(field("自定义配置")?.readOnly).toBe(false);
   await input("自定义配置", "model: [");
   await click("最大化");
   expect(container.querySelector(".fleet-inline-editor-maximized")).not.toBeNull();
@@ -406,6 +409,7 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   expect(container.querySelector(".fleet-inline-editor-maximized")).toBeNull();
   await click("配置 A100");
   await click("编辑 YAML");
+  await click("高级编辑");
   await input("自定义配置", "env:\n  - name: ONLY_A100\n    value: kept\n");
   await click("配置 H800");
   await click("编辑 YAML");
@@ -417,6 +421,7 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   expect(field("自定义配置")?.value).toBe("model: [");
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(true));
   expect(test.calls.some(call => call.path.endsWith("/plans"))).toBe(false);
+  await click("高级编辑");
   await input("自定义配置", "extraArgs:\n  - --only-h800\n");
   await review();
   await click("创建模型服务");
@@ -472,11 +477,13 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   await click("配置 A100");
   await input("固定副本数", "2");
   await click("编辑 YAML");
-  const targetYaml = "env:\n  - name: TARGET_ONLY\n    value: retained\n";
+  const targetYaml = "replicaCount: 2\nenv:\n  - name: TARGET_ONLY\n    value: retained\n";
+  await click("高级编辑");
   await input("自定义配置", targetYaml);
   await click("配置 H800");
   await click("编辑 YAML");
   const sourceYaml = "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
+  await click("高级编辑");
   await input("自定义配置", sourceYaml);
   await click("编辑 YAML");
   await ready(() => expect(button("同步通用配置").disabled).toBe(false));
@@ -555,6 +562,7 @@ it("invalidates a stale non-default draft when a hardware group is unchecked and
   await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("sglang-alt-a100"));
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
   await click("编辑 YAML");
+  await click("高级编辑");
   await input("自定义配置", "staleFromAlt: true\n");
   await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("已改"));
   await click("上一步");
@@ -634,6 +642,7 @@ it("filters models by downloaded model-store files and lets step two pick a down
   expect(container.textContent).not.toContain("从「模型文件」快速填入");
   // Edit custom member YAML first and confirm selecting a downloaded path inside 运行与资源 preserves unrelated edits.
   await click("编辑 YAML");
+  await click("高级编辑");
   await input("自定义配置", "env:\n  - name: KEEP_CUSTOM_EDIT\n    value: preserved\n");
   await click("编辑 YAML");
   await click("运行与资源");
@@ -680,3 +689,84 @@ it("uses ConfirmDialog instead of window.confirm when leaving after edits and hi
     window.confirm = originalConfirm;
   }
 }, 15_000);
+
+it("loads chart defaults on step two and round-trips form values without persisting them as manual overrides", async () => {
+  const endpoint = "/api/deploy/v2/compose?dryRun=true&dumpHelmValues=true";
+  const test = harness(false, base => async (path, init) => path === endpoint
+    ? Response.json({ helmValues: { defaults: "# from chart\nhangWatcher:\n  threshold: 45\n", overrides: "chartOverlay: from-site\n" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  const requests = () => test.calls.filter(call => call.path === endpoint);
+  await ready(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0]).toMatchObject({ method: "POST", body: { model: "qwen3-8b", variant: "vllm-tp1-a100" } });
+  await input("固定副本数", "2");
+  await click("运行与资源");
+  await input("模型权重目录", "/weights/custom");
+  await click("编辑 YAML");
+  const pane = (name: string) => container.querySelector(`section[aria-label="${name}"]`)?.textContent;
+  expect(pane("默认配置")).toContain("# from chart");
+  expect(pane("最终配置")).toContain("from-site");
+  expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+  expect(field("自定义配置")?.value).toContain("localPath: /weights/custom");
+  expect(field("自定义配置")?.value).not.toContain("hangWatcher");
+  await click("高级编辑");
+  await input("自定义配置", "replicaCount: 3\nmodel:\n  localPath: /weights/new\nserviceMonitor:\n  enabled: true\nhangWatcher:\n  threshold: 90\n");
+  await click("编辑 YAML");
+  expect(field("模型权重目录")?.value).toBe("/weights/new");
+  await click("基础配置");
+  expect(field("固定副本数")?.value).toBe("3");
+  await input("固定副本数", "2");
+  await click("编辑 YAML");
+  expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+  expect(field("自定义配置")?.value).toContain("threshold: 90");
+  expect(requests()).toHaveLength(1);
+  await click("编辑 YAML");
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(request?.overrides).toMatchObject({ replicaCount: 2, serviceMonitor: { enabled: true } });
+  expect(request?.editsYAML).toContain("threshold: 90");
+  expect(request?.editsYAML).not.toContain("serviceMonitor");
+  expect(request?.editsYAML).not.toContain("replicaCount");
+});
+
+it("keeps the form usable when Helm defaults fail and restores the baseline when YAML keys are removed", async () => {
+  let attempts = 0;
+  const test = harness(false, base => async (path, init) => {
+    if (path.includes("/v2/compose?") && ++attempts === 1)
+      return Response.json({ error: "chart unavailable" }, { status: 502 });
+    return base(path, init);
+  });
+  await mount(test);
+  await configure();
+  await act(async () => scalingSwitch().click());
+  await input("最多副本", "3");
+  await click("编辑 YAML");
+  await ready(() => expect(container.textContent).toContain("chart unavailable"));
+  expect(field("自定义配置")?.value).toContain("maximumDeployment");
+  await click("加载 chart values");
+  await ready(() => expect(container.querySelector('section[aria-label="默认配置"]')?.textContent).toContain("serviceMonitor"));
+  expect(attempts).toBe(2);
+  await click("高级编辑");
+  await input("自定义配置", field("自定义配置")!.value.replace("value: 3", "value: 2"));
+  await click("编辑 YAML");
+  expect(field("最多副本")?.value).toBe("2");
+  await click("编辑 YAML");
+  await click("高级编辑");
+  await input("自定义配置", "");
+  await click("编辑 YAML");
+  expect(field("固定副本数")?.value).toBe("1");
+  expect(scalingSwitch().getAttribute("aria-checked")).toBe("false");
+});
+
+it("keeps replica changes visible in custom YAML after returning to step two", async () => {
+  const test = harness();
+  await mount(test);
+  await configure();
+  await input("固定副本数", "2");
+  await click("上一步");
+  await configure();
+  expect(field("固定副本数")?.value).toBe("2");
+  await click("编辑 YAML");
+  expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+});

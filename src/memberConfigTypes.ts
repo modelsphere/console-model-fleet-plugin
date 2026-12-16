@@ -270,6 +270,7 @@ export interface InferenceMemberConfigAdapter {
   /** Resolve a complete variant or model response, including values and inputs, before composing another recipe or version. */
   loadRecipeVersion?(catalog: string, model: string, variantId: string, version: string, signal?: AbortSignal): Promise<unknown>;
   listRecipeVersions?(catalog: string, model: string, variantId: string, signal?: AbortSignal): Promise<string[]>;
+  helmValues?(request: Record<string, unknown>, signal?: AbortSignal): Promise<{ defaults: string; overrides: string }>;
   /** Returns the complete plan, including hash, source, chart and layers. */
   compose(request: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Returns planHash, changed, output, exists and revision for this plan hash. */
@@ -345,6 +346,7 @@ export interface MemberConfigDraft {
   changedCount: number;
   hasCommonChanges?: boolean;
   initialLocalPath?: string;
+  initialCards?: { minCards: number; maxCards: number };
   engine?: string;
   capabilities?: {
     chart: InferenceChart;

@@ -517,6 +517,7 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
     loadContext: (signal) => api.loadDraftConfigContext!(model.catalog, model.name, active.recipe.id, active.recipe.version, signal),
     loadRecipeVersion: (catalog, name, variant, version, signal) => api.rawRecipeVersion!(catalog, name, variant, version, signal),
     listRecipeVersions: async (catalog, name, variant, signal) => (await api.recipeHistory(catalog, name, variant, signal)).revisions.map(({version}) => version),
+    helmValues: api.helmValues && ((request, signal) => api.helmValues!(request as unknown as SwissPlanRequest, signal)),
     compose: async (request, signal) => await api.compose(request as unknown as SwissPlanRequest, signal) as unknown as Record<string, unknown>,
     diff: async (hash, signal) => await api.diff(hash, signal) as unknown as Record<string, unknown>,
   }), [api, model.catalog, model.name, active?.recipe.id, active?.recipe.version]);

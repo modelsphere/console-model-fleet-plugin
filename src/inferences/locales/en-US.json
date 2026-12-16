@@ -833,6 +833,10 @@
       "length": "At most 53 characters"
     },
     "overrides": {
+      "editYaml": "Edit YAML",
+      "advanced": "Advanced editing",
+      "warning": "Overrides take precedence over form, recipe and site values across upgrades. Lists are replaced in full.",
+      "active": "This service’s edit.yaml overrides the following keys across upgrades",
       "invalid": "Not valid YAML",
       "description": "Values applied over everything this deploy sets. Load the chart's values to edit them merged instead.",
       "load": "Load chart values",

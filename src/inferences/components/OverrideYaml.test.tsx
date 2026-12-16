@@ -18,7 +18,7 @@ describe("Override YAML in the form", () => {
     const html = render("replicaCount: 3\nimage:\n  tag: v2\n");
     expect(html).not.toContain("<textarea");
     expect(html).toMatch(/<input[^>]*readOnly[^>]*value="replicaCount, image.tag"|<input[^>]*value="replicaCount, image.tag"[^>]*readOnly/);
-    expect(html).toMatch(/aria-label="(Edit|编辑)"/);
+    expect(html).toMatch(/aria-label="(Edit|编辑) YAML"/);
   });
 
   it("says when the overrides are not valid YAML", () => {

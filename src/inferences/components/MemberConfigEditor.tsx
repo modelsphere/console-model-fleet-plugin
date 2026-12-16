@@ -88,6 +88,8 @@ import {
   WizardScaleStep,
   WizardYamlWorkspace,
 } from "./InferenceWizardSteps";
+import { customYaml, syncMemberYaml } from "../member-yaml";
+import { useMemberHelmValues } from "./useMemberHelmValues";
 import { OverrideYaml } from "./OverrideYaml";
 import "./inference-wizard.css";
 
@@ -197,9 +199,15 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const [selection, setSelection] = useState(() =>
     structuredClone(props.initialSelection),
   );
+  // The rail tracks the edited card counts. Keep the original selection as
+  // the YAML comparison baseline across remounts and common-setting syncs.
+  const [initialCards] = useState(() => props.draft?.initialCards ?? {
+    minCards: props.initialSelection.minCards, maxCards: props.initialSelection.maxCards,
+  });
   const [form, setForm] = useState<Form>(() => structuredClone(EMPTY));
   const [step, setStep] = useState<WizardStep>("basics");
   const [yamlMode, setYamlMode] = useState(false);
+  const [yamlBuffer, setYamlBuffer] = useState<string>();
   const [maximized, setMaximized] = useState(false);
   const [versions, setVersions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -340,7 +348,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         initial.layers ? planValues(initial) : {},
       );
       const initialBudget = memberReplicaBudget(values, model.variant);
-      seed = memberFormForCards(seed, selection.minCards, selection.maxCards, initialBudget);
+      seed = memberFormForCards(seed, initialCards.minCards, initialCards.maxCards, initialBudget);
       if (initialBudget.lws || planPdInfo({ form: values })?.enabled) {
         seed.scaler = false;
       } else if (initial.layers && getValuePath(values, "scaler.enabled") === true) {
@@ -498,6 +506,19 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
             }),
           );
       }
+      // An explicit cache disable entered in YAML must not mask a later
+      // change from the form (the form normally omits an inactive cache).
+      if (patch.cache !== undefined && patch.edits === undefined) {
+        const edits = readYaml(next.edits).values;
+        if (edits?.cache && typeof edits.cache === "object" && !Array.isArray(edits.cache)) {
+          delete (edits.cache as Record<string, unknown>).enabled;
+          if (!Object.keys(edits.cache).length) delete edits.cache;
+          next.edits = valuesYaml(edits);
+        }
+        if (edits && !patch.cache && initialForm.current?.cache) {
+          next.edits = valuesYaml(mergeValues(edits, { cache: { enabled: false } }));
+        }
+      }
       return next;
     });
   };
@@ -612,9 +633,9 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         setRecipeLoading(false);
     }
   };
-  const requestFor = (checkedForm: Form): PlanRequest => {
+  const generate = (checkedForm: Form, settings = recovery): PlanRequest => {
     if (!context || !entry || !variant) throw new Error("成员配置尚未加载。");
-    const generated = withAdaptiveConcurrency(
+    return withAdaptiveConcurrency(
       withRecovery(
         planRequest(
           checkedForm,
@@ -636,11 +657,15 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
           },
           context.profile,
         ),
-        recovery,
+        settings,
       ),
       checkedForm,
       routeOptions,
     );
+  };
+  const requestFor = (checkedForm: Form): PlanRequest => {
+    if (!context || !entry || !variant) throw new Error("成员配置尚未加载。");
+    const generated = generate(checkedForm);
     let previousOverrides = mergeValues(
       props.initialPlanRequest.overrides as Record<string, unknown> | undefined,
       parseValues(String(props.initialPlanRequest.overridesYAML || "")),
@@ -685,6 +710,45 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       return {};
     }
   }, [form, context, entry, selection.recipeVersion, recovery]);
+  // Fetch the chart once per member/recipe, independently of keystrokes and
+  // even when the saved YAML draft is incomplete. Overlay current values locally.
+  const seed = initialForm.current;
+  const initialRecovery = useMemo(() => recoverySettings(mergeValues(variant?.values, context?.profile?.extra)), [variant, context]);
+  const defaultsRequest = useMemo(() => {
+    if (!props.inline || loading || !seed || !entry || !variant || !context) return;
+    const generated = generate(seed, initialRecovery);
+    return { ...generated, overrides: {}, editsYAML: undefined };
+  }, [props.inline, loading, seed, entry, variant, context, selection.recipeVersion, initialRecovery]);
+  const helm = useMemberHelmValues(props.adapter.helmValues, defaultsRequest);
+  const project = (current: Form, settings: typeof recovery) => {
+    const request = generate(current, settings);
+    return mergeValues(request.overrides, { model: { localPath: current.localPath } });
+  };
+  const baseline = useMemo(() => defaultsRequest && seed ? project(seed, initialRecovery) : {}, [defaultsRequest]);
+  const current = useMemo(() => defaultsRequest ? project(form, recovery) : {}, [defaultsRequest, form, recovery]);
+  const draftText = () => yamlBuffer ?? customYaml(baseline, current, form.edits, parsed.values);
+  const editDraft = (text: string) => {
+    if (!variant || !defaultsRequest) return;
+    invalidate();
+    if (yamlMode) setYamlBuffer(text);
+    const values = readYaml(text).values;
+    if (!values) {
+      setForm({ ...form, edits: text });
+      return;
+    }
+    const next = syncMemberYaml(text, values, baseline, current, form, recovery, variant, gpuSpecs, project);
+    setForm(next.form);
+    setRecovery(next.recovery);
+  };
+  const helmOverrides = useMemo(() => helm.data && parseValues(helm.data.overrides), [helm.data]);
+  const helmData = useMemo(() => {
+    if (!helm.data || (!yamlMode && step !== "runtime")) return;
+    return { defaults: helm.data.defaults, overrides: valuesYaml(mergeValues(helmOverrides, previewValues)) };
+  }, [helm.data, helmOverrides, previewValues, yamlMode, step]);
+  const helmSource = {
+    data: helmData, loading: helm.loading, error: helm.error,
+    load: async () => { if (!helmData) helm.retry(); return helmData; },
+  };
   const draftCallbacks = useRef({ change: props.onDraftChange, validity: props.onValidityChange, selection: props.onSelectionChange });
   draftCallbacks.current = { change: props.onDraftChange, validity: props.onValidityChange, selection: props.onSelectionChange };
   useEffect(() => {
@@ -701,7 +765,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     const commonYaml = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway", "localKVOffload", "storageKVOffload"];
     const originalEdits = readYaml(initialForm.current?.edits || "").values || {};
     const hasCommonChanges = COMMON_MEMBER_FORM_FIELDS.some((key) => JSON.stringify(form[key]) !== JSON.stringify(initialForm.current?.[key])) || commonYaml.some((key) => JSON.stringify(parsed.values?.[key]) !== JSON.stringify(originalEdits[key])) || JSON.stringify(recovery) !== JSON.stringify(recoverySettings(mergeValues(variant.values, context.profile?.extra)));
-    const snapshot: MemberConfigDraft = { capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
+    const snapshot: MemberConfigDraft = { initialCards, capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
     draftCallbacks.current.change?.(snapshot);
     draftCallbacks.current.validity?.(!failure);
     draftCallbacks.current.selection?.(currentSelection);
@@ -840,7 +904,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
           </Button>
         ))}
       </nav>}
-        {props.inline && <div className="flex shrink-0 items-center gap-2">{!yamlMode && props.toolbarActions}{yamlMode && <Button type="button" size="sm" variant="ghost" onClick={() => setMaximized(!maximized)}>{maximized ? "还原" : "最大化"}</Button>}<Button type="button" size="sm" variant={yamlMode ? "secondary" : "ghost"} onClick={() => { if (yamlMode) setMaximized(false); setYamlMode(!yamlMode); }} aria-pressed={yamlMode}>编辑 YAML</Button></div>}
+        {props.inline && <div className="flex shrink-0 items-center gap-2">{!yamlMode && props.toolbarActions}{yamlMode && <Button type="button" size="sm" variant="ghost" onClick={() => setMaximized(!maximized)}>{maximized ? "还原" : "最大化"}</Button>}<Button type="button" size="sm" variant={yamlMode ? "secondary" : "ghost"} onClick={() => { if (yamlMode) setMaximized(false); setYamlBuffer(undefined); setYamlMode(!yamlMode); }} aria-pressed={yamlMode}>{t("deploy.overrides.editYaml")}</Button></div>}
       </div>
       <div className={props.inline ? "min-h-0 flex-1 overflow-y-auto px-5 pb-4" : "min-h-0 flex-1 overflow-y-auto"}>
         {(error || (props.inline && props.draft?.error)) && (
@@ -861,7 +925,16 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
             disabled={busy || recipeLoading}
             className="flex min-w-0 flex-col gap-4"
           >
-            {props.inline && yamlMode && <WizardYamlWorkspace draft={form.edits} onDraftChange={(edits) => change({ edits })} engine={variant.engine} chartLabel={`${variant.chart.name} ${variant.chart.version}`} source={{ data: { defaults: valuesYaml(variant.values ?? {}), overrides: valuesYaml(mergeValues(context.profile?.extra ?? {}, previewValues)) }, loading: false, error: null, load: async () => undefined }} />}
+            {props.inline && yamlMode && (
+              <WizardYamlWorkspace
+                draft={draftText()}
+                onDraftChange={editDraft}
+                engine={variant.engine}
+                chartLabel={`${variant.chart.name} ${variant.chart.version}`}
+                source={helmSource}
+                onRetry={helm.retry}
+              />
+            )}
             {(!props.inline || !yamlMode) && <>
             {step === "basics" && (
               <>
@@ -974,8 +1047,9 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                     配置设置启动参数和环境变量。
                   </p>
                   <OverrideYaml
-                    value={form.edits}
-                    onChange={(edits) => change({ edits })}
+                    value={props.inline ? draftText() : form.edits}
+                    onChange={props.inline ? editDraft : (edits) => change({ edits })}
+                    source={props.inline ? helmSource : undefined}
                   />
                 </FormSection>
                 <FormSection title={t("deploy.sections.resources")}>

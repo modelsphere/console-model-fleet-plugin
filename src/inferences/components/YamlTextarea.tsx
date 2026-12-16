@@ -14,7 +14,7 @@ export interface YamlTextareaHandle {
 // textarea does beside its scrollbars.
 export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria }: {
   value: string;
-  onChange: (value: string) => void;
+  onChange?: (value: string) => void;
   invalid?: boolean;
   className?: string;
   "aria-label"?: string;
@@ -53,7 +53,8 @@ export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria
         {...aria}
         aria-invalid={invalid || undefined}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        readOnly={!onChange}
+        onChange={(e) => onChange?.(e.target.value)}
         onScroll={(e) => {
           if (!under.current) return;
           under.current.scrollTop = e.currentTarget.scrollTop;
