@@ -1235,7 +1235,9 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         ...(input.nodeSelector && Object.keys(input.nodeSelector).length > 0 && { nodeSelector: input.nodeSelector }),
       };
       if (input.modelLabelKey) {
-        overrides = withModelLabelNodeAffinity(overrides, input.modelLabelKey, "ready");
+        overrides = withModelLabelNodeAffinity(overrides, input.modelLabelKey, "ready", {
+          baseValues: detail.variant.values as Record<string, unknown> | undefined,
+        });
       }
       const planRequest: SwissPlanRequest = {
         catalog: input.catalog || undefined,

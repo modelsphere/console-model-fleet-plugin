@@ -668,6 +668,73 @@ it("automatically attaches model-store ready nodeSelector label by default when 
     operator: "In",
     values: ["ready"],
   });
+  const pdValues = (planValues(plan).pd ?? {}) as Record<string, { affinityReplace?: Record<string, unknown> }>;
+  for (const role of ["prefill", "decode"] as const) {
+    if (pdValues[role]?.affinityReplace) {
+      expect(requiredNodeExpressions({ affinity: pdValues[role].affinityReplace })).toContainEqual({
+        key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+        operator: "In",
+        values: ["ready"],
+      });
+    }
+  }
+}, 15_000);
+
+it("clears stale automatic model-store affinity when step two switches to an untracked or ineligible local path", async () => {
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({ labelPrefix: "model.modelsphere.dev" });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      return Response.json({
+        items: [
+          {
+            key: "Qwen-Qwen3-8B-a82fd547",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-a100-4",
+            state: "ready",
+            eligible: true,
+            fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+            sizeBytes: 16 * 1024 * 1024 * 1024,
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+          {
+            key: "Qwen-Qwen3-8B-ineligible",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-a100-4",
+            state: "ready",
+            eligible: false,
+            fullPath: "/mnt/disk0/models/custom/Qwen3-8B",
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+        ],
+      });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
+  await configure();
+  await click("运行与资源");
+  await ready(() => expect(container.textContent).toContain("model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready"));
+  await input("模型权重目录", "/mnt/untracked/manual-weights");
+  await ready(() => expect(container.textContent).not.toContain("model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready"));
+  await review();
+  const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(plan?.localPath).toBe("/mnt/untracked/manual-weights");
+  const overrides = (plan?.overrides ?? {}) as Record<string, unknown>;
+  expect(requiredNodeExpressions(overrides).some((expr) => expr.key.startsWith("model.modelsphere.dev/"))).toBe(false);
+  const pdOverrides = (overrides.pd ?? {}) as Record<string, { affinityReplace?: Record<string, unknown> }>;
+  for (const role of ["prefill", "decode"] as const) {
+    if (pdOverrides[role]?.affinityReplace) {
+      expect(
+        requiredNodeExpressions({ affinity: pdOverrides[role].affinityReplace }).some((expr) => expr.key.startsWith("model.modelsphere.dev/")),
+      ).toBe(false);
+    }
+  }
 }, 15_000);
 
 it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {

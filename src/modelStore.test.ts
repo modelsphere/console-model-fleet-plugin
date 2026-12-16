@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { groupDownloadedPaths, resolveModelWeightLabel, withModelLabelNodeAffinity } from "./modelStore";
+import {
+  groupDownloadedPaths,
+  resolveModelWeightLabel,
+  withModelLabelNodeAffinity,
+  withoutModelLabelNodeAffinity,
+} from "./modelStore";
 import type { DownloadedModelFile } from "./api";
 
 const model = {
@@ -136,5 +141,250 @@ describe("resolveModelWeightLabel", () => {
       { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
       { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
     ]);
+  });
+
+  it("keeps distinct model keys separate when different nodes share the same absolute local path", () => {
+    const sharedPathFiles: DownloadedModelFile[] = [
+      {
+        key: "Model-A-11111111",
+        name: "Org/Model-A",
+        source: "Local",
+        node: "node-a",
+        state: "ready",
+        eligible: true,
+        labelPrefix: "model.modelsphere.dev",
+        fullPath: "/weights/current",
+        matchedRecipe: { catalog: "upstreamv2", model: "model-a" },
+      },
+      {
+        key: "Model-B-22222222",
+        name: "Org/Model-B",
+        source: "Local",
+        node: "node-b",
+        state: "ready",
+        eligible: true,
+        labelPrefix: "model.modelsphere.dev",
+        fullPath: "/weights/current",
+        matchedRecipe: { catalog: "upstreamv2", model: "model-b" },
+      },
+    ];
+    const modelB = {
+      name: "model-b",
+      label: "Model-B",
+      catalog: "upstreamv2",
+      source: { hf: "Org/Model-B" },
+    };
+
+    const grouped = groupDownloadedPaths(sharedPathFiles, modelB);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0]).toMatchObject({
+      key: "Model-B-22222222",
+      nodes: ["node-b"],
+      eligibleNodes: ["node-b"],
+      matchesModel: true,
+    });
+    expect(grouped[1]).toMatchObject({
+      key: "Model-A-11111111",
+      nodes: ["node-a"],
+      eligibleNodes: ["node-a"],
+      matchesModel: false,
+    });
+
+    expect(
+      resolveModelWeightLabel(sharedPathFiles, modelB, {
+        preferredNodes: new Set(["node-b"]),
+      }),
+    ).toEqual({
+      modelKey: "Model-B-22222222",
+      labelPrefix: "model.modelsphere.dev",
+      fullPath: "/weights/current",
+      nodes: ["node-b"],
+    });
+
+    expect(
+      resolveModelWeightLabel(sharedPathFiles, modelB, {
+        localPath: "/weights/current",
+        preferredNodes: new Set(["node-b"]),
+      }),
+    ).toEqual({
+      modelKey: "Model-B-22222222",
+      labelPrefix: "model.modelsphere.dev",
+      fullPath: "/weights/current",
+      nodes: ["node-b"],
+    });
+
+    // If model B at the shared path is ineligible, never fall back to model A's eligible key at the same path.
+    const ineligibleB = [sharedPathFiles[0], { ...sharedPathFiles[1], eligible: false }];
+    expect(
+      resolveModelWeightLabel(ineligibleB, modelB, {
+        localPath: "/weights/current",
+        preferredNodes: new Set(["node-b"]),
+      }),
+    ).toBeUndefined();
+
+    // When neither entry matches the catalog model, preferredNodes can disambiguate; otherwise return undefined.
+    const unrelatedModel = { name: "model-c", label: "Model-C", catalog: "upstreamv2", source: { hf: "Org/Model-C" } };
+    expect(
+      resolveModelWeightLabel(sharedPathFiles, unrelatedModel, {
+        localPath: "/weights/current",
+        preferredNodes: new Set(["node-b"]),
+      }),
+    ).toMatchObject({ modelKey: "Model-B-22222222", nodes: ["node-b"] });
+    expect(
+      resolveModelWeightLabel(sharedPathFiles, unrelatedModel, {
+        localPath: "/weights/current",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("injects model label into effective PD role affinityReplace while preserving GPU constraints", () => {
+    const withPd = withModelLabelNodeAffinity(
+      {
+        pd: {
+          prefill: {
+            affinityReplace: {
+              nodeAffinity: {
+                requiredDuringSchedulingIgnoredDuringExecution: {
+                  nodeSelectorTerms: [
+                    {
+                      matchExpressions: [
+                        { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          decode: {
+            affinityReplace: {
+              nodeAffinity: {
+                requiredDuringSchedulingIgnoredDuringExecution: {
+                  nodeSelectorTerms: [
+                    {
+                      matchExpressions: [
+                        { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+      "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+      "ready",
+    );
+
+    const readRoleExprs = (target: Record<string, unknown>, role: "prefill" | "decode") =>
+      (
+        (target.pd as Record<string, { affinityReplace?: { nodeAffinity?: { requiredDuringSchedulingIgnoredDuringExecution?: { nodeSelectorTerms?: { matchExpressions?: unknown[] }[] } } } }>)[role]
+          .affinityReplace?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms?.[0]?.matchExpressions
+      );
+
+    expect(readRoleExprs(withPd, "prefill")).toEqual([
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+      { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
+    ]);
+    expect(readRoleExprs(withPd, "decode")).toEqual([
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+      { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
+    ]);
+
+    // Also propagates to PD affinityReplace defined only in baseValues (e.g. catalog defaults in previewMember).
+    const fromBase = withModelLabelNodeAffinity(
+      {},
+      "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+      "ready",
+      {
+        baseValues: {
+          pd: {
+            prefill: {
+              affinityReplace: {
+                nodeAffinity: {
+                  requiredDuringSchedulingIgnoredDuringExecution: {
+                    nodeSelectorTerms: [
+                      { matchExpressions: [{ key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H100"] }] },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    );
+    expect(readRoleExprs(fromBase, "prefill")).toEqual([
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H100"] },
+      { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
+    ]);
+  });
+
+  it("removes only the tracked automatic model label while preserving unrelated user and GPU affinity", () => {
+    const initial = {
+      affinity: {
+        podAntiAffinity: { preferredDuringSchedulingIgnoredDuringExecution: [{ weight: 10 }] },
+        nodeAffinity: {
+          requiredDuringSchedulingIgnoredDuringExecution: {
+            nodeSelectorTerms: [
+              {
+                matchExpressions: [
+                  { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+                  { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+                  { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      pd: {
+        prefill: {
+          affinityReplace: {
+            nodeAffinity: {
+              requiredDuringSchedulingIgnoredDuringExecution: {
+                nodeSelectorTerms: [
+                  {
+                    matchExpressions: [
+                      { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+                      { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const cleaned = withoutModelLabelNodeAffinity(
+      initial,
+      "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+      "ready",
+    );
+    expect(
+      (cleaned.affinity as { podAntiAffinity?: unknown }).podAntiAffinity,
+    ).toEqual({ preferredDuringSchedulingIgnoredDuringExecution: [{ weight: 10 }] });
+    expect(
+      (cleaned.affinity as { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: { matchExpressions: unknown[] }[] } } })
+        .nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    ).toEqual([
+      { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+    ]);
+    expect(
+      (cleaned.pd as { prefill: { affinityReplace: { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: { matchExpressions: unknown[] }[] } } } } })
+        .prefill.affinityReplace.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    ).toEqual([
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["NVIDIA-H800"] },
+    ]);
+
+    // When the removed expression was the sole term, clean up empty affinity objects completely.
+    const onlyAuto = withModelLabelNodeAffinity({}, "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", "ready");
+    expect(
+      withoutModelLabelNodeAffinity(onlyAuto, "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", "ready"),
+    ).toEqual({});
   });
 });

@@ -3,7 +3,7 @@ import { stringify as stringifyDraftYaml } from "yaml";
 import { mergeValues, parseValues } from "./inferences/override-yaml";
 import type { InferenceMemberConfigSaveResult } from "./memberConfigTypes";
 import { parsePdSpec, planValues, validateMemberPlan, type SwissDiff, type SwissPlan, type SwissPlanRequest } from "./api";
-import { withModelLabelNodeAffinity } from "./modelStore";
+import { withModelLabelNodeAffinity, withoutModelLabelNodeAffinity } from "./modelStore";
 import { type GpuGroup, type MemberPreview, type Preview, type Recipe } from "./creation";
 
 /** Validate engine capabilities against effective values, including hand-written YAML. */
@@ -154,12 +154,26 @@ export async function rebindMemberConfigDraft(api: Pick<import("./api").FleetApi
     if (routeOverrides) layer.modelRoute = mergeValues((layer.modelRoute as Record<string, unknown>) || {}, { ...routeOverrides, enabled: true });
     if (layer.model && typeof layer.model === "object") (layer.model as Record<string, unknown>).name = modelName;
   }
-  if (modelLabelKey) {
-    request.overrides = withModelLabelNodeAffinity(
+  const previousAutoLabel = draft.autoModelLabelKey?.trim();
+  const nextAutoLabel = modelLabelKey?.trim();
+  if (previousAutoLabel && previousAutoLabel !== nextAutoLabel) {
+    request.overrides = withoutModelLabelNodeAffinity(
       request.overrides as Record<string, unknown> | undefined,
-      modelLabelKey,
+      previousAutoLabel,
       "ready",
     );
+    values[0] = request.overrides;
+    values[1] = withoutModelLabelNodeAffinity(values[1], previousAutoLabel, "ready");
+  }
+  if (nextAutoLabel) {
+    request.overrides = withModelLabelNodeAffinity(
+      request.overrides as Record<string, unknown> | undefined,
+      nextAutoLabel,
+      "ready",
+      { baseValues: draft.capabilities?.baseValues },
+    );
+    values[0] = request.overrides;
+    values[1] = withModelLabelNodeAffinity(values[1], nextAutoLabel, "ready", { pdOnly: true });
   }
   Object.assign(request, { release: member.release, namespace: member.namespace, serviceId: member.planRequest.serviceId, model: member.planRequest.model, catalog: member.planRequest.catalog, variant: recipe.id, version: member.planRequest.version, gpuProducts: member.planRequest.gpuProducts, gpuResource: member.planRequest.gpuResource, fromRelease: undefined, reuseSource: undefined, editsYAML: stringifyDraftYaml(values[1]), overridesYAML: undefined });
   // Final weight path comes from the review page, which is allowed to change after editing.
