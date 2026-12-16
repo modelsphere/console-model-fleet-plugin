@@ -1,3 +1,5 @@
+import { ArrowRight } from "lucide-react";
+import { clearReplicaBounds, countRange, replicaBounds, replicaSpec, usesDefaultCeiling } from "../../replicaBounds";
 import { COMMON_MEMBER_FORM_FIELDS, validateMemberCapabilities } from "../../memberConfig";
 import { MemberRuntimeDiagram } from "../../MemberRuntimeDiagram";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -7,9 +9,6 @@ import {
   Button,
   CodeBlock,
   DataSelect,
-  Input,
-  Switch,
-  FieldInput,
   FieldSelect,
   FloatingField,
   FormSection,
@@ -61,6 +60,7 @@ import {
   memberLockedRequest,
   memberRecipeMatches,
   memberReplicaBudget,
+  type MemberReplicaBudget,
   memberTopologyValues,
   validateMemberPlan,
 } from "../member-config";
@@ -210,7 +210,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const [diff, setDiff] = useState<DiffResult>();
   const [method, setMethod] = useState<ApplyWith>("helm");
   const [recovery, setRecovery] = useState(() => recoverySettings());
-  const [cardDraft, setCardDraft] = useState<{ min: string; max: string }>();
   const lifecycle = useRef<AbortController | null>(null);
   const operation = useRef(0);
   const initialVariant = useRef<Variant | null>(null);
@@ -339,19 +338,22 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         profile?.extra ?? {},
         initial.layers ? planValues(initial) : {},
       );
-      seed = memberFormForCards(
-        seed,
-        selection.minCards,
-        selection.maxCards,
-        memberReplicaBudget(values, model.variant),
-      );
-      if (planPdInfo({ form: values })?.enabled) seed.scaler = false;
+      const initialBudget = memberReplicaBudget(values, model.variant);
+      seed = memberFormForCards(seed, selection.minCards, selection.maxCards, initialBudget);
+      if (initialBudget.lws || planPdInfo({ form: values })?.enabled) {
+        seed.scaler = false;
+      } else if (initial.layers && getValuePath(values, "scaler.enabled") === true) {
+        // Equal card counts can mean a fixed size, an explicit equal range or an omitted ceiling.
+        const bounds = replicaBounds(values);
+        seed.scaler = true;
+        seed.scalerMin = String(bounds.min ?? seed.scalerMin);
+        seed.scalerMax = String(bounds.max ?? "");
+      }
       initialVariant.current = model.variant;
       initialForm.current = structuredClone(seed);
       setContext({ ...loaded, profile });
       setEntry(model);
       setForm(props.draft?.editorState ? structuredClone(props.draft.editorState.form) as unknown as Form : seed);
-      setCardDraft(props.draft?.editorState?.cardDraft);
       setRecovery(props.draft?.editorState ? structuredClone(props.draft.editorState.recovery) as unknown as ReturnType<typeof recoverySettings> : recoverySettings(values));
       setMethod(
         props.draft?.applyWith || installMethod(undefined, loaded.cluster.llmservice, model.schema),
@@ -440,7 +442,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   };
   const change = (patch: Partial<Form>) => {
     invalidate();
-    setCardDraft(undefined);
     setForm((previous) => {
       const next = {
         ...previous,
@@ -456,6 +457,8 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
           decode: { gpuProducts: [props.gpuGroup.product] },
         },
       };
+      if (patch.scaler === true && !previous.scaler) next.scalerMin = previous.replicaCount || "1";
+      if (patch.scaler === false && previous.scaler) next.replicaCount = previous.scalerMin || "1";
       if (
         ["scaler", "scalerMin", "scalerMax", "replicaCount"].some((key) =>
           Object.hasOwn(patch, key),
@@ -464,11 +467,10 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         const edits = readYaml(next.edits);
         if (edits.values) {
           delete edits.values.replicaCount;
+          clearReplicaBounds(edits.values);
           const scaler = edits.values.scaler;
           if (scaler && typeof scaler === "object" && !Array.isArray(scaler)) {
             delete (scaler as Record<string, unknown>).enabled;
-            delete (scaler as Record<string, unknown>).minReplicas;
-            delete (scaler as Record<string, unknown>).maxReplicas;
           }
           next.edits = valuesYaml(edits.values);
         }
@@ -476,16 +478,10 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       if (patch.edits !== undefined) {
         const values = readYaml(patch.edits).values;
         if (values) {
-          const mappings = {
-            replicaCount: "replicaCount",
-            scalerMin: "scaler.minReplicas",
-            scalerMax: "scaler.maxReplicas",
-          } as const;
-          for (const [field, path] of Object.entries(mappings)) {
-            const value = getValuePath(values, path);
-            if (value !== undefined)
-              next[field as keyof typeof mappings] = String(value);
-          }
+          const bounds = replicaBounds(values);
+          if (bounds.min != null) next.scalerMin = String(bounds.min);
+          if (bounds.max != null) next.scalerMax = String(bounds.max);
+          if (values.replicaCount !== undefined) next.replicaCount = String(values.replicaCount);
           const enabled = getValuePath(values, "scaler.enabled");
           if (typeof enabled === "boolean") next.scaler = enabled;
           const lwsReplicas = getValuePath(values, "lws.replicas");
@@ -509,29 +505,29 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     variant?.values ?? {},
     context?.profile?.extra ?? {},
     {
-      scaler: {
-        enabled: form.scaler,
-        minReplicas: Number(form.scalerMin || 1),
-        maxReplicas: Number(form.scalerMax || form.scalerMin || 1),
-      },
-      replicaCount: Number(form.replicaCount || 1),
+      scaler: { enabled: form.scaler },
+      ...(form.scaler && { sloRequirement: { enabled: true, extraSpec: replicaSpec(
+        form.scalerMin ? Number(form.scalerMin) : undefined,
+        form.scalerMax ? Number(form.scalerMax) : undefined,
+      ) } }),
+      ...(form.replicaCount && { replicaCount: Number(form.replicaCount) }),
     },
     parsed.values ?? {},
   );
   const budgetState = useMemo(() => {
     if (!variant) return {};
+    let budget: MemberReplicaBudget | undefined;
     try {
-      return {
-        budget: memberReplicaBudget(rawValues, variant),
-        counts: memberCardCounts(rawValues, variant, effectiveGroup),
-      };
+      budget = memberReplicaBudget(rawValues, variant);
+      return { budget, counts: memberCardCounts(rawValues, variant, effectiveGroup, budget) };
     } catch (failure) {
-      return {
-        error: failure instanceof Error ? failure.message : String(failure),
-      };
+      return { budget, error: failure instanceof Error ? failure.message : String(failure) };
     }
   }, [JSON.stringify(rawValues), variant, effectiveGroup]);
-  const budget = budgetState.budget;
+  const { budget, counts } = budgetState;
+  const defaultCeiling = usesDefaultCeiling(rawValues);
+  const cards = counts ? countRange(counts.minCards, counts.maxCards, defaultCeiling) : "—";
+  const replicas = counts ? countRange(counts.minReplicas, counts.maxReplicas, defaultCeiling) : "—";
   const pd = variant ? planPdInfo({ form: rawValues }, gpuSpecs) : undefined;
   const selectRecipe = async (recipeId: string, recipeVersion = "") => {
     if (!context || !entry) return;
@@ -577,40 +573,30 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         context.profile?.extra ?? {},
       );
       const nextBudget = memberReplicaBudget(nextValues, next.variant);
-      const minCards = budgetState.counts?.minCards ?? selection.minCards;
-      const maxCards = budgetState.counts?.maxCards ?? selection.maxCards;
-      const isPd = planPdInfo({ form: nextValues })?.enabled;
-      const nextMin =
-        Math.ceil(minCards / nextBudget.cardsPerReplica) *
-        nextBudget.cardsPerReplica;
-      const nextForm = memberFormForCards(
-        reseed(
-          {
-            ...form,
-            edits: variant
-              ? valuesYaml(
-                  withoutRecipeTopology(
-                    parseValues(form.edits || ""),
-                    variant,
-                    next.variant,
-                  ),
-                )
-              : form.edits,
-          },
-          switchDefaults(undefined, variant?.values),
-          switchDefaults(undefined, next.variant.values),
-        ),
-        nextMin,
-        isPd
-          ? nextMin
-          : Math.ceil(maxCards / nextBudget.cardsPerReplica) *
-              nextBudget.cardsPerReplica,
-        nextBudget,
+      const fixedOnly = nextBudget.lws || planPdInfo({ form: nextValues })?.enabled;
+      const nextForm = reseed(
+        { ...form },
+        switchDefaults(undefined, variant?.values),
+        switchDefaults(undefined, next.variant.values),
       );
-      if (isPd) nextForm.scaler = false;
+      // A new recipe changes GPU cost, not the requested replica count.
+      nextForm.scaler = form.scaler && !fixedOnly;
+      if (fixedOnly && form.scaler) nextForm.replicaCount = form.scalerMin || "1";
+      const edits = parseValues(form.edits);
+      const cleaned = variant ? withoutRecipeTopology(edits, variant, next.variant) : edits;
+      if (fixedOnly) {
+        if (cleaned.scaler && typeof cleaned.scaler === "object") {
+          delete (cleaned.scaler as Record<string, unknown>).enabled;
+        }
+        clearReplicaBounds(cleaned);
+      }
+      if (nextBudget.lws) {
+        nextForm.edits = valuesYaml(mergeValues(cleaned, { lws: { replicas: Number(nextForm.replicaCount || 1) } }));
+      } else {
+        nextForm.edits = valuesYaml(cleaned);
+      }
       setEntry(next);
       setForm(nextForm);
-      setCardDraft(undefined);
       setSelection((previous) => ({
         ...previous,
         recipeId,
@@ -623,27 +609,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     } finally {
       if (active.current && ticket === operation.current)
         setRecipeLoading(false);
-    }
-  };
-  const updateCards = (key: "min" | "max", text: string) => {
-    const draft = {
-      min: String(budgetState.counts?.minCards ?? selection.minCards),
-      max: String(budgetState.counts?.maxCards ?? selection.maxCards),
-      ...cardDraft,
-      [key]: text,
-      ...(props.inline && key === "min" && !form.scaler ? { max: text } : {}),
-    };
-    invalidate();
-    setCardDraft(draft);
-    if (!budget) return;
-    try {
-      if (pd?.enabled && draft.min !== draft.max)
-        throw new Error("PD 配方使用固定拓扑，最小卡数与最大卡数必须相同。");
-      setForm(
-        memberFormForCards(form, Number(draft.min), Number(draft.max), budget),
-      );
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
     }
   };
   const requestFor = (checkedForm: Form): PlanRequest => {
@@ -690,6 +655,9 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         variant,
       );
     const { node: _node, modelKey: _modelKey, labelPrefix: _labelPrefix, ...initialRequest } = props.initialPlanRequest;
+    delete previousOverrides.replicaCount;
+    if (checkedForm.scaler || initialForm.current?.scaler) clearReplicaBounds(previousOverrides);
+    else clearReplicaBounds({ scaler: previousOverrides.scaler });
     const locked = memberLockedRequest(
       {
         ...initialRequest,
@@ -724,7 +692,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     let failure = parsed.error || budgetState.error || (recipeLoading ? "正在加载配方…" : "");
     try {
       if (failure) throw new Error(failure);
-      if (cardDraft && budget) memberFormForCards(form, Number(cardDraft.min), Number(cardDraft.max), budget);
       if (affinityInvalid(form.affinity)) throw new Error("请修正节点亲和性规则。");
       if (!inputsAnswered(inputs, form.inputs)) throw new Error("请填写配方要求的输入。");
       request = requestFor(form) as Record<string, unknown>;
@@ -733,11 +700,11 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     const commonYaml = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway", "localKVOffload", "storageKVOffload"];
     const originalEdits = readYaml(initialForm.current?.edits || "").values || {};
     const hasCommonChanges = COMMON_MEMBER_FORM_FIELDS.some((key) => JSON.stringify(form[key]) !== JSON.stringify(initialForm.current?.[key])) || commonYaml.some((key) => JSON.stringify(parsed.values?.[key]) !== JSON.stringify(originalEdits[key])) || JSON.stringify(recovery) !== JSON.stringify(recoverySettings(mergeValues(variant.values, context.profile?.extra)));
-    const snapshot: MemberConfigDraft = { capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown>, cardDraft }, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
+    const snapshot: MemberConfigDraft = { capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
     draftCallbacks.current.change?.(snapshot);
     draftCallbacks.current.validity?.(!failure);
     draftCallbacks.current.selection?.(currentSelection);
-  }, [loading, form, recovery, cardDraft, method, entry, selection, recipeLoading, context]);
+  }, [loading, form, recovery, method, entry, selection, recipeLoading, context]);
 
   const compose = async (save: boolean) => {
     if (!context || !entry || !variant || busy || recipeLoading) return;
@@ -750,18 +717,8 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         throw new Error("请修正节点亲和性规则后再保存。");
       if (!inputsAnswered(inputs, form.inputs))
         throw new Error("请填写配方要求的输入后再保存。");
-      if (pd?.enabled && cardDraft && cardDraft.min !== cardDraft.max)
-        throw new Error("PD 配方使用固定拓扑，最小卡数与最大卡数必须相同。");
-      const checkedForm =
-        cardDraft && budget
-          ? memberFormForCards(
-              form,
-              Number(cardDraft.min),
-              Number(cardDraft.max),
-              budget,
-            )
-          : form;
-      const request = requestFor(checkedForm);
+      if (budgetState.error) throw new Error(budgetState.error);
+      const request = requestFor(form);
       memberCardCounts(
         mergeValues(
           variant.values,
@@ -839,32 +796,25 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     props.onCancel();
   };
 
-  const cardFields = (
-    <div className="grid gap-3 sm:grid-cols-2">
-      <FloatingField label="最小卡数">
-        <FieldInput
-          type="number"
-          min={1}
-          step={budget?.cardsPerReplica || 1}
-          aria-label="最小卡数"
-          value={
-            cardDraft?.min ?? budgetState.counts?.minCards ?? selection.minCards
-          }
-          onChange={(event) => updateCards("min", event.target.value)}
-        />
-      </FloatingField>
-      <FloatingField label="最大卡数">
-        <FieldInput
-          type="number"
-          min={1}
-          step={budget?.cardsPerReplica || 1}
-          aria-label="最大卡数"
-          value={
-            cardDraft?.max ?? budgetState.counts?.maxCards ?? selection.maxCards
-          }
-          onChange={(event) => updateCards("max", event.target.value)}
-        />
-      </FloatingField>
+  const resources = (
+    <div className="min-w-0">
+      <div className="mb-1.5 text-xs text-muted-foreground">GPU 用量</div>
+      <div className="text-sm font-medium tabular-nums" aria-label="GPU 用量">
+        {counts ? `${cards} 卡 · ${replicas} 个副本` : "请检查副本配置"}
+      </div>
+      {budget && <div className="mt-1 text-xs text-muted-foreground">
+        每副本 {budget.cardsPerReplica} 卡{effectiveGroup.freeCards != null && ` · 当前可用 ${effectiveGroup.freeCards} 卡`}
+      </div>}
+    </div>
+  );
+  const strategy = (
+    <div>
+      <div className="mb-1.5 text-xs text-muted-foreground">弹性策略</div>
+      <button type="button" className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+        aria-label="调整弹性策略" onClick={() => setStep("scale")}>
+        {form.scaler ? t("wizard.scale.autoTitle") : t("wizard.scale.fixedTitle")}
+        <ArrowRight aria-hidden className="size-4" />
+      </button>
     </div>
   );
   return (
@@ -913,7 +863,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
             {(!props.inline || !yamlMode) && <>
             {step === "basics" && (
               <>
-                {!props.inline && cardFields}
+                {!props.inline && <div className="grid gap-4 sm:grid-cols-2">{resources}{strategy}</div>}
                 {!props.inline && <SectionCard
                   title={entry.model.displayName || entry.model.name}
                 >
@@ -977,17 +927,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                 </FloatingField>
                 </>}
                 {props.inline && <><div className="fleet-member-basics grid gap-5 rounded-lg border bg-muted/20 p-4 sm:grid-cols-3">
-                  <div>
-                    <label className="block text-xs text-muted-foreground mb-1.5">GPU 卡数（步长 {budget?.cardsPerReplica || 1} 卡 · 可用 {effectiveGroup.freeCards ?? "未知"} 卡）</label>
-                    <div className="flex items-center gap-2">
-                      <Input type="number" className="w-28" aria-label="GPU 卡数" min={budget?.cardsPerReplica || 1} step={budget?.cardsPerReplica || 1} value={cardDraft?.min ?? budgetState.counts?.minCards ?? selection.minCards} onChange={(event) => updateCards("min", event.target.value)} />
-                      <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">{budgetState.counts?.minReplicas || 1} 实例</span>
-                    </div>
-                    {form.scaler && <div className="mt-2">
-                      <label className="block text-xs text-muted-foreground mb-1.5">最大 GPU 卡数</label>
-                      <Input type="number" className="w-28" aria-label="最大 GPU 卡数" min={budget?.cardsPerReplica || 1} step={budget?.cardsPerReplica || 1} value={cardDraft?.max ?? budgetState.counts?.maxCards ?? selection.maxCards} onChange={(event) => updateCards("max", event.target.value)} />
-                    </div>}
-                  </div>
+                  {resources}
                   <div>
                     <label className="block text-xs text-muted-foreground mb-1.5">配方版本</label>
                     <DataSelect
@@ -1004,14 +944,8 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                       }
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs text-muted-foreground mb-1.5">自动扩缩容（LLMScaler）</label>
-                    <div className="flex h-9 items-center gap-2">
-                      <Switch aria-label="自动扩缩容（LLMScaler）" checked={form.scaler} disabled={!!pd?.enabled || !!budget?.lws} onCheckedChange={(checked) => change({ scaler: checked })} />
-                      <span className="whitespace-nowrap text-xs text-muted-foreground">{form.scaler ? "自动扩缩" : "固定副本"}</span>
-                    </div>
-                  </div>
-                </div><MemberRuntimeDiagram values={mergeValues(rawValues, previewValues, parsed.values ?? {})} engine={variant.engine} chart={`${variant.chart.name} ${variant.chart.version}`} product={props.gpuGroup.product} cards={budgetState.counts?.minCards || selection.minCards} replicas={budgetState.counts?.minReplicas || 1} onNavigate={setStep} /></>}
+                  {strategy}
+                </div><MemberRuntimeDiagram values={mergeValues(rawValues, previewValues, parsed.values ?? {})} engine={variant.engine} chart={`${variant.chart.name} ${variant.chart.version}`} product={props.gpuGroup.product} cards={cards} replicas={replicas} onNavigate={setStep} /></>}
 
               </>
             )}
@@ -1131,13 +1065,16 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
             )}
             {step === "scale" && (
               <>
-                {cardFields}
-                {budgetState.error && (
+                {budgetState.error && !props.inline && (
                   <p role="alert" className="text-sm text-destructive">
                     {budgetState.error}
                   </p>
                 )}
                 <WizardScaleStep
+                  budget={budget}
+                  counts={counts}
+                  freeCards={effectiveGroup.freeCards}
+                  defaultCeiling={defaultCeiling}
                   form={form}
                   onChange={change}
                   variant={variant}
@@ -1193,17 +1130,13 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                     <div>
                       <dt className="text-muted-foreground">卡数范围</dt>
                       <dd>
-                        {budgetState.counts
-                          ? `${budgetState.counts.minCards}–${budgetState.counts.maxCards}`
-                          : "请修正卡数配置"}
+                        {cards}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-muted-foreground">副本范围</dt>
                       <dd>
-                        {budgetState.counts
-                          ? `${budgetState.counts.minReplicas}–${budgetState.counts.maxReplicas}`
-                          : "请修正副本配置"}
+                        {replicas}
                       </dd>
                     </div>
                   </dl>

@@ -1,3 +1,4 @@
+import { replicaBounds } from "./replicaBounds";
 import { recoveryError, recoveryInputError, recoverySettings } from "./inferences/recovery";
 import { stringify as stringifyDraftYaml } from "yaml";
 import { mergeValues, parseValues } from "./inferences/override-yaml";
@@ -70,8 +71,9 @@ export function projectMemberConfig(member: MemberPreview, planRequest: SwissPla
   const scaling = scaler?.enabled === true;
   if (scaling && (pd || lws?.enabled === true)) throw new Error("PD 和多节点配方不能启用自动扩缩容。");
   const fixedReplicas = lws?.enabled === true ? lws.replicas : values.replicaCount;
-  const minReplicas = positive(scaling ? scaler.minReplicas : fixedReplicas, 1);
-  const maxReplicas = positive(scaling ? scaler.maxReplicas : fixedReplicas, minReplicas);
+  const bounds = replicaBounds(values);
+  const minReplicas = positive(scaling ? bounds.min : fixedReplicas, 1);
+  const maxReplicas = positive(scaling ? bounds.max : fixedReplicas, minReplicas);
   if (maxReplicas < minReplicas) throw new Error("最小副本数不能大于最大副本数。");
   const available = [...group.cardsByNode];
   for (const pod of [...pods].sort((a, b) => b.cards - a.cards)) {

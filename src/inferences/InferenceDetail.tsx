@@ -117,7 +117,8 @@ export function InferenceDetail() {
   const source = plan.data?.source;
   const model = modelLine(source ?? {}) || s.model;
   const pods = s.pods.map((p) => p.name);
-  const blocked = policy?.slo?.inherited ? (s.planStatus?.phase !== "applied" ? "pending" : undefined) : sloBlocked(s, plan.data);
+  const hasLiveSLO = objects.data?.objects.some(o => o.ref.kind === "LLMSLORequirement" && o.live?.spec);
+  const blocked = policy?.slo?.inherited || (plan.data && hasLiveSLO) ? (s.planStatus?.phase !== "applied" ? "pending" : undefined) : sloBlocked(s, plan.data);
   const sloOpen = !sloLocked && !removing && (editingSLO || (sloSetup && blocked !== "off" && s.planStatus?.phase !== "failed"));
   const closeSLO = () => {
     setEditingSLO(false);

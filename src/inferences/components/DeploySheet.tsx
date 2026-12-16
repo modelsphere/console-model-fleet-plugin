@@ -1,3 +1,5 @@
+import { validReplicaRange } from "../../replicaBounds";
+import { liveSLO, upgradeSLO } from "../slo-plan";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -155,7 +157,6 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   // Seeded once. A later read of the plan (window focus, swissd's PD autoscaler) or a new target
   // object from a polling parent must not reset what is being typed.
   const [seedPlan, setSeedPlan] = useState<Plan>();
-  if (current.data && !seedPlan) setSeedPlan(current.data);
   const deployModel = upgrade ? "" : target.model;
   const gpuSpecs = profile.data?.profile?.nodes?.gpus;
   const deployForm = useMemo<Form>(
@@ -238,6 +239,18 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   const rel = serviceRelationship(live.data ?? {}, { mutable: policy?.mutable });
   const productionReferenced = upgrade && rel.productionReferenced;
   const adaptiveOnly = upgrade && rel.adaptiveOnly;
+  const importLive = upgrade && !adaptiveOnly && !policy?.slo?.inherited && live.data?.backend !== "llmsvc";
+  const requirements = useQuery({
+    queryKey: ["objects", namespace, release],
+    queryFn: () => api.objects(namespace, release),
+    enabled: importLive && !seedPlan && !live.isPending, retry: false,
+    select: liveSLO,
+  });
+  useEffect(() => {
+    if (!upgrade || !current.data || seedPlan || live.isPending || current.isFetching) return;
+    if (importLive && (requirements.isFetching || requirements.isPending || requirements.isError)) return;
+    setSeedPlan(adaptiveOnly || policy?.slo?.inherited ? current.data : upgradeSLO(current.data, importLive ? requirements.data : undefined));
+  }, [upgrade, current.data, current.isFetching, seedPlan, live.isPending, adaptiveOnly, policy?.slo?.inherited, importLive, requirements.data, requirements.isFetching, requirements.isPending, requirements.isError]);
   const assignmentBlocked = rel.owned || (rel.assignmentLocked && !adaptiveOnly);
   useEffect(() => {
     if (!upgrade || !seedPlan || upgradeSeed) return;
@@ -278,7 +291,7 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   );
   // An upgrade waits for the profile too: it decides Monitor (planRequest).
   const baseLoading = cluster.isPending || (upgrade && current.isPending) || (!adaptiveOnly && (profile.isPending || entry.isPending));
-  const error = cluster.error ?? current.error ?? (adaptiveOnly ? null : entry.error);
+  const error = cluster.error ?? current.error ?? (importLive && !seedPlan ? requirements.error : null) ?? (adaptiveOnly ? null : entry.error);
   const nextSeed = useMemo(() => (seedReady ? switchDefaults(siteDefaults, variantValues) : null), [seedReady, siteDefaults, variantValues]);
   const formSeeded = upgrade ? !!upgradeSeed : !!seed && !!nextSeed && JSON.stringify(seed) === JSON.stringify(nextSeed);
   const loading = baseLoading || (!error && !formSeeded);
@@ -326,6 +339,9 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
         }
         const inputError = recoveryInputError(recovery);
         if (inputError) throw new Error(t(`deploy.recovery.errors.${inputError}`));
+        if (upgrade && seedPlan?.hash !== current.data?.hash) throw new Error(t("slo.stale"));
+        if (form.scaler && !validReplicaRange(form.scalerMin, form.scalerMax))
+          throw new Error(t("deploy.fields.invalidReplicaRange"));
         const baseRequest = requestFor(form);
         const composeRequest =
           upgrade && policy?.editLayer

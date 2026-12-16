@@ -119,7 +119,8 @@ export function DeployForm({ form, onChange, upgrade, disabled, adaptiveOnly, bi
     return showRuntime && d?.set !== undefined ? `${detail} · ${runtimeText(t, d)}` : detail;
   };
   const text = (k: keyof Form) => ({ value: form[k] as string, onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange({ [k]: e.target.value }) });
-  const sw = (k: keyof Form, label: string) => <Switch disabled={adaptiveOnly} aria-label={label} checked={form[k] as boolean} onCheckedChange={(v) => onChange({ [k]: v })} />;
+  const needsSLO = form.scaler && !!(form.scalerMin || form.scalerMax);
+  const sw = (k: keyof Form, label: string) => <Switch disabled={adaptiveOnly || (k === "slo" && needsSLO)} aria-label={label} checked={(k === "slo" && needsSLO) || (form[k] as boolean)} onCheckedChange={(v) => onChange({ [k]: v })} />;
   const idError = submitted ? serviceIdError(form.serviceId || defaults.serviceId || "") : undefined;
   const cache = defaults.cache;
   const cacheOn = !!cache && !cache.unsupported && form.cache;

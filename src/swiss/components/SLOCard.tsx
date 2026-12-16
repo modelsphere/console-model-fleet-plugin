@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, RotateCcw, Save, X } from "lucide-react";
-import { deployApi, type ObjectResult, type SLOBound, type SLOConfig, type SLOMetric, type SLOSection } from "@swiss/lib/api";
+import { applySLO, previewSLO, readSLO } from "@inferences/slo-plan";
+import { DiffView } from "./DiffView";
+import { type ObjectResult, type SLOBound, type SLOConfig, type SLOMetric, type SLOSection } from "@swiss/lib/api";
 import { Badge } from "@swiss/components/ui/badge";
 import { Button } from "@swiss/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@swiss/components/ui/card";
@@ -17,75 +19,48 @@ import { cn } from "@swiss/lib/utils";
 
 const TYPES = ["avg", "p50", "p80", "p90", "p95", "p99"];
 
-// Talks to swissd, which proxies slo-api /config/{serviceId}. The chart's
-// object is often only serviceId plus minimumDeployment of one replica;
-// everything else here is optional and is what a save adds.
-//
-// Three things the API cannot do, which this form has to stay honest about: it
-// stores priority as high or normal and no tier in between, a save merges so
-// only Reset clears a field, and it never creates a requirement — so with none
-// installed there is nothing here to edit.
 function useSLOForm(namespace: string, release: string, onSaved?: () => void, sloPolicy?: ServicePolicySLO) {
   const qc = useQueryClient();
-  const inherited = !!sloPolicy?.inherited;
-  const sloQuery = useQuery({
-    queryKey: ["slo", namespace, release],
-    queryFn: () => deployApi.slo(namespace, release),
-    enabled: !inherited,
-    retry: false,
-  });
-  const effectiveData = inherited ? sloPolicy?.config : sloQuery.data;
-  const slo = { ...sloQuery, data: effectiveData };
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const inheritedForm = useMemo(
-    () => (inherited && sloPolicy?.config ? draftOf(sloPolicy.config) : null),
-    [inherited, sloPolicy?.config],
-  );
-
-  // Wait out a refetch: a popup opened a second time starts from the cache,
-  // and a draft seeded from it would save over whatever changed since.
-  useEffect(() => {
-    if (inherited || !sloQuery.data || sloQuery.isFetching || draft) return;
-    setDraft(draftOf(sloQuery.data));
-  }, [inherited, sloQuery.data, sloQuery.isFetching, draft]);
-
-  const form = inherited ? inheritedForm : draft;
-  const setForm = setDraft;
-
-  const written = (next: SLOConfig) => {
-    qc.setQueryData(["slo", namespace, release], next);
-    setDraft(draftOf(next));
-    void followWrite(qc, namespace, release);
-  };
-
-  // The outcome goes to a toast rather than into the form: a save is the one
-  // thing here that reaches the cluster, and it should say so where it is seen
-  // even if the form has scrolled away or closed by the time the server answers.
+  const t = useT();
   const toast = useToast();
-  const save = useMutation({
-    mutationFn: () => deployApi.saveSLO(namespace, release, editOf(form!)),
-    onSuccess: (next) => {
-      written(next);
-      toast.success(`SLO saved for ${next.route || release}.`);
-      onSaved?.();
-    },
-    onError: (e) => toast.error(`SLO not saved: ${messageOf(e)}`),
+  const inherited = !!sloPolicy?.inherited;
+  const query = useQuery({
+    queryKey: ["slo-plan", namespace, release],
+    queryFn: () => readSLO(namespace, release),
+    enabled: !inherited, retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
-  const reset = useMutation({
-    mutationFn: () => deployApi.resetSLO(namespace, release),
-    onSuccess: (next) => {
-      written(next);
-      toast.success(`SLO for ${next.route || release} reset to the CRD defaults.`);
-    },
-    onError: (e) => toast.error(`SLO not reset: ${messageOf(e)}`),
+  const data = inherited ? sloPolicy?.config : query.data?.config;
+  const stored = useMemo(() => data && draftOf(data), [data]);
+  const [draft, setForm] = useState<Draft | null>(null);
+  const form = inherited ? stored : draft ?? stored;
+  const preview = useMutation({
+    mutationFn: ({ reset, snapshot = query.data! }: { reset: boolean; snapshot?: Awaited<ReturnType<typeof readSLO>> }) =>
+      previewSLO(snapshot, reset ? null : editOf(form!)),
+    onError: error => toast.error(messageOf(error)),
   });
-
-  // What is stored, to compare the draft against: a save that sends the values
-  // already on the object is a write nobody asked for, and on a requirement
-  // parked at a tier this API cannot express it would quietly flatten it.
-  const stored = useMemo(() => (effectiveData ? draftOf(effectiveData) : null), [effectiveData]);
-  const changed = JSON.stringify(form) !== JSON.stringify(stored);
-  return { slo, form, setForm, save, reset, changed, busy: save.isPending || reset.isPending };
+  const apply = useMutation({
+    mutationFn: () => applySLO(preview.data!),
+    onSuccess: async () => {
+      const { adopt, reset } = preview.data!;
+      preview.reset();
+      setForm(null);
+      void followWrite(qc, namespace, release);
+      for (const key of ["status", "revisions", "releasePlan", "release-plan", "runs", "deployments", "slo"])
+        void qc.invalidateQueries({ queryKey: [key] });
+      const refreshed = await query.refetch();
+      if (adopt) {
+        toast.success(t("slo.imported"));
+        if (refreshed.isSuccess) preview.mutate({ reset: true, snapshot: refreshed.data });
+      } else {
+        toast.success(t("slo.applied"));
+        if (!reset) onSaved?.();
+      }
+    },
+    onError: error => toast.error(messageOf(error)),
+  });
+  const busy = preview.isPending || apply.isPending || query.isFetching;
+  return { slo: { data, error: query.error }, form, setForm, preview, apply, busy,
+    changed: JSON.stringify(form) !== JSON.stringify(stored) };
 }
 
 type SLOForm = ReturnType<typeof useSLOForm>;
@@ -252,21 +227,22 @@ function SLOBadges({ f, canEdit }: { f: SLOForm; canEdit: boolean }) {
 }
 
 function ResetButton({ f }: { f: SLOForm }) {
+  const t = useT();
   return (
     <Button
       variant="outline"
       size="sm"
-      onClick={() => f.reset.mutate()}
-      disabled={f.busy || !f.slo.data?.found}
+      onClick={() => f.preview.mutate({ reset: true })}
+      disabled={!!f.preview.data || f.busy || !f.slo.data?.found}
       title="Return every field to the CRD defaults"
     >
-      {f.reset.isPending ? (
+      {f.preview.isPending && f.preview.variables?.reset ? (
         <>
-          <Loader2 className="size-4 animate-spin" /> Resetting…
+          <Loader2 className="size-4 animate-spin" /> {t("slo.preparing")}
         </>
       ) : (
         <>
-          <RotateCcw className="size-4" /> Reset
+          <RotateCcw className="size-4" /> {t("slo.reset")}
         </>
       )}
     </Button>
@@ -274,21 +250,21 @@ function ResetButton({ f }: { f: SLOForm }) {
 }
 
 function SaveButton({ f, canEdit }: { f: SLOForm; canEdit: boolean }) {
-  // Nothing to edit until the requirement exists: this API only ever patches.
+  const t = useT();
   const editable = canEdit && !!f.slo.data?.found;
   return (
     <Button
       size="sm"
-      onClick={() => f.save.mutate()}
-      disabled={f.busy || !editable || !f.changed || !f.form || !canSave(f.form)}
+      onClick={() => f.preview.mutate({ reset: false })}
+      disabled={!!f.preview.data || f.busy || !editable || !f.changed || !f.form || !canSave(f.form)}
     >
-      {f.save.isPending ? (
+      {f.preview.isPending && !f.preview.variables?.reset ? (
         <>
-          <Loader2 className="size-4 animate-spin" /> Saving…
+          <Loader2 className="size-4 animate-spin" /> {t("slo.preparing")}
         </>
       ) : (
         <>
-          <Save className="size-4" /> Save
+          <Save className="size-4" /> {t("slo.preview")}
         </>
       )}
     </Button>
@@ -299,17 +275,30 @@ function SLOFields({ f, canEdit }: { f: SLOForm; canEdit: boolean }) {
   const form = f.form!;
   const setForm = f.setForm;
   const found = !!f.slo.data?.found;
-  const editable = canEdit && found;
+  const editable = canEdit && found && !f.busy;
+  const t = useT();
+  const review = f.preview.data;
+  if (review && canEdit) return (
+    <div className="space-y-3 py-3">
+      <p className="text-sm font-medium">{t(review.adopt ? "slo.import" : review.reset ? "slo.reset" : "slo.preview")} · Revision {review.diff.revision}</p>
+      {review.adopt && <p className="text-sm">{t("slo.importHint")}</p>}
+      <DiffView output={review.diff.output} />
+      <div className="flex justify-end gap-2">
+        <Button variant="outline" disabled={f.busy} onClick={() => f.preview.reset()}>{t("slo.back")}</Button>
+        <Button disabled={f.busy} onClick={() => f.apply.mutate()}>{t(review.adopt ? "slo.import" : "slo.apply")}</Button>
+      </div>
+    </div>
+  );
 
   return (
     <>
       {!found && (
         <p className="pb-4 text-sm text-muted-foreground">
-          The chart creates this requirement at install — the SLO API only edits one that exists.
+          Enable the SLO requirement in Upgrade before editing it.
         </p>
       )}
 
-      <Row label="Priority" hint="High is CRD priority 10, normal 0. The SLO API stores no tier in between, so 1..9 can only be set on the CR itself.">
+      <Row label="Priority" hint="High sets priority 10. Normal sets 0. Existing intermediate priorities are preserved when this switch is unchanged.">
         <div className="flex h-9 items-center gap-2.5">
           <Switch
             checked={form.highPriority}
@@ -475,6 +464,7 @@ function intIn(raw: string, lo: number, hi: number): number | null {
 function canSave(form: Draft): boolean {
   if (form.minValue.trim() !== "" && intOf(form.minValue) == null) return false;
   if (form.maxValue.trim() !== "" && intOf(form.maxValue) == null) return false;
+  if (form.minType !== "concurrency" && form.minValue && form.maxValue && Number(form.maxValue) < Number(form.minValue)) return false;
   const rows = [...form.ttft, ...form.otps];
   return rows.every((r) => r.threshold.trim() === "" || (TYPES.includes(r.type) && Number(r.threshold) >= 0));
 }

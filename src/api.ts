@@ -1,3 +1,4 @@
+import { replicaBounds, replicaSpec } from "./replicaBounds";
 import type { InferenceMemberConfigContext, InferenceModelResponse } from "./memberConfigTypes";
 import { isPdRecipe, recipeInfo, recipeUnitCards, recipeUnitNodes, resourceRange } from "./creation";
 import type { CreateInput, GpuGroup, GroupSelection, MemberPreview, PdSpec, Recipe, WizardData, WizardModel, WizardSiteData } from "./creation";
@@ -878,11 +879,14 @@ export function validateMemberPlan(
   const scaler = isRecord(values.scaler) ? values.scaler : undefined;
   const isPdPlan = isRecord(values.pd) && values.pd.enabled === true;
   const fixed = member.minReplicas === member.maxReplicas;
+  const bounds = replicaBounds(values);
+  const requestedSLO = isRecord(request.overrides?.sloRequirement) && request.overrides.sloRequirement.enabled === true;
+  const activeSLO = isRecord(values.sloRequirement) && values.sloRequirement.enabled === true;
   const matches = isPdPlan
     ? fixed && scaler?.enabled === false
-    : fixed
-      ? scaler?.enabled === false && (isRecord(values.lws) && values.lws.enabled === true ? values.lws.replicas : values.replicaCount) === member.minReplicas
-      : scaler?.enabled === true && scaler.minReplicas === member.minReplicas && scaler.maxReplicas === member.maxReplicas;
+    : scaler?.enabled !== true
+      ? fixed && scaler?.enabled === false && (isRecord(values.lws) && values.lws.enabled === true ? values.lws.replicas : values.replicaCount) === member.minReplicas
+      : (!requestedSLO || activeSLO) && (bounds.min ?? 1) === member.minReplicas && (bounds.max ?? member.minReplicas) === member.maxReplicas;
   if (!matches) throw new Error(`${request.release} 的部署计划与所选推理实例数范围不一致。`);
 }
 
@@ -1238,7 +1242,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         overrides: {
           model: { name: input.modelName },
           modelRoute: { enabled: true, ...routeOverrides },
-          scaler: fixed ? { enabled: false } : { enabled: true, minReplicas: range.minReplicas, maxReplicas: range.maxReplicas },
+          scaler: { enabled: !fixed },
+          ...(!fixed && { sloRequirement: { enabled: true, extraSpec: replicaSpec(range.minReplicas, range.maxReplicas) } }),
           ...(fixed && !pdRecipe && { replicaCount: range.minReplicas }),
         },
       };

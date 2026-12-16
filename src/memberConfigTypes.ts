@@ -338,7 +338,8 @@ export interface MemberConfigDraft {
   groupId: string;
   selection: InferenceMemberConfigSelection;
   planRequest?: Record<string, unknown>;
-  editorState?: { form: Record<string, unknown>; recovery: Record<string, unknown>; cardDraft?: { min: string; max: string } };
+  editorState?: { form: Record<string, unknown>; recovery: Record<string, unknown> };
+  defaultCeiling?: boolean;
   applyWith?: InferenceApplyWith;
   error?: string;
   changedCount: number;

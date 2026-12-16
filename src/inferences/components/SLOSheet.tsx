@@ -34,7 +34,7 @@ export function SLOSheet({ target, canEdit, sloPolicy, setup, waiting, onClose }
               <Spinner size="lg" text={t("slo.waiting")} />
             </div>
           ) : (
-            <SLOCard namespace={target.namespace} release={target.release} canEdit={canEdit} sloPolicy={sloPolicy} onSaved={setup ? onClose : undefined} />
+            <SLOCard key={`${target.namespace}/${target.release}`} namespace={target.namespace} release={target.release} canEdit={canEdit} sloPolicy={sloPolicy} onSaved={setup ? onClose : undefined} />
           )}
         </SheetBody>
       </SheetContent>

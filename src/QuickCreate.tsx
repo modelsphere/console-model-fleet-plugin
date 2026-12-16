@@ -14,7 +14,8 @@ import { buildExecutionSteps } from "./executionSteps";
 import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type SwissNode, type SwissPlanRequest } from "./api";
 import { formatModelSize, groupDownloadedPaths, matchesCatalogModel } from "./modelStore";
 import { bindSingleBackend, resolveTargetApi } from "./singleBackend";
-import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
+import { countRange, usesDefaultCeiling } from "./replicaBounds";
+import { DeploymentReview, totalCardRange, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
   candidateServiceNames, isServiceNameConflictError, defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, isPdRecipe, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeUnitCards, resourceRange, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
@@ -22,7 +23,7 @@ import {
 } from "./creation";
 
 type Step = 0 | 1 | 2;
-type GroupDraft = { recipe: Recipe; minCards: number; maxCards: number; autoscale?: boolean; manualVersion?: boolean; resolvingVersion?: boolean };
+type GroupDraft = { recipe: Recipe; minCards: number; maxCards: number; manualVersion?: boolean; resolvingVersion?: boolean };
 type SiteContext = Pick<WizardData, "targetId" | "clusterName" | "fleetNamespace" | "allowDeploy">;
 const steps = ["选模型与配方", "配置参数", "检查并创建"] as const;
 const stepSummaryTagClassName = "fleet:h-auto fleet:min-w-0 fleet:max-w-full fleet:shrink fleet:border-border fleet:text-xs fleet:font-normal fleet:text-muted-foreground";
@@ -387,7 +388,7 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
           {recipe.description && <p className="fleet:text-xs fleet:text-muted-foreground">{recipe.description}</p>}{capacityError && <p className="fleet:text-xs fleet:text-destructive">{capacityError}</p>}
         </button>; })}
       </div>
-      <div className="fleet-selection-summary"><div className="fleet:flex fleet:justify-between"><span>已选组合</span><span>{rows.length} 组 · 共 {rows.reduce((sum,row) => sum + row.selection.minCards,0)} 卡</span></div>{rows.map(({group,recipe}) => <div className="fleet:flex fleet:justify-between fleet:gap-3" key={group.id}><span>{group.product}</span><span className="fleet:truncate">{recipe.id}</span></div>)}</div>
+      <div className="fleet-selection-summary"><div className="fleet:flex fleet:justify-between"><span>已选组合</span><span>{rows.length} 组 · 共 {totalCardRange(rows)} 卡</span></div>{rows.map(({group,recipe}) => <div className="fleet:flex fleet:justify-between fleet:gap-3" key={group.id}><span>{group.product}</span><span className="fleet:truncate">{recipe.id}</span></div>)}</div>
     </section>
   </>;
 }
@@ -493,8 +494,8 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
         setSynced(true);
       }}>同步通用配置</Button>{rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error) && <span>请等待所有成员加载完成，并修正配置错误后同步</span>}</div>;
   return <div className="fleet-parameter-panel">
-    <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3><p>共 {rows.length} 组显卡 · 点击切换右侧配置对象</p></header>{rows.map(({group,recipe,selection,range}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
-      <span className="fleet-member-card-row"><strong title={group.product}>{group.product}</strong><span className="fleet-member-card-count">{countRange(selection.minCards,selection.maxCards)} 卡 · {countRange(range.minReplicas,range.maxReplicas)} 实例</span></span>
+    <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3><p>共 {rows.length} 组显卡 · 点击切换右侧配置对象</p></header>{rows.map(({group,recipe,selection,range,defaultCeiling}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
+      <span className="fleet-member-card-row"><strong title={group.product}>{group.product}</strong><span className="fleet-member-card-count">{countRange(selection.minCards,selection.maxCards,defaultCeiling)} 卡 · {countRange(range.minReplicas,range.maxReplicas,defaultCeiling)} 实例</span></span>
       <span className="fleet-member-card-row"><span className="fleet-member-card-recipe" title={recipe.id}>{recipe.id}</span><span className="fleet-member-card-badges">{recipeInfo(model, recipe).optimized && <Badge variant="info">调优</Badge>}{recipeInfo(model, recipe).isDefault && <Badge variant="outline">默认</Badge>}{!!drafts[group.id]?.changedCount && <Badge variant="info">已改 {drafts[group.id].changedCount} 项</Badge>}</span></span>
     </button>)}</aside>
     <div className="fleet-member-editor">
@@ -532,8 +533,7 @@ function selectedRows(data: WizardData, model: WizardModel, groups: Record<strin
     const range = matchingRecipes({ ...model, variants: [recipe] }, group).length
       ? resourceRange(selection, recipe, group)
       : { minReplicas: 0, maxReplicas: 0, error: "该配方版本与当前 GPU 资源组不兼容。" };
-    return [{ selection, group, recipe, range: !range.error && choice.autoscale && minCards === maxCards
-      ? { ...range, error: "开启自动扩缩时，最多 GPU 卡数须大于最少 GPU 卡数。" } : range }];
+    return [{ selection, group, recipe, range }];
   });
 }
 
@@ -563,7 +563,7 @@ function MemberPlan({ member }: { member: MemberPreview }) {
   const [showPlan, setShowPlan] = useState(false);
   const [showDiff, setShowDiff] = useState(true);
   const detailsId = useId();
-  const replicas = countRange(member.minReplicas, member.maxReplicas);
+  const replicas = countRange(member.minReplicas, member.maxReplicas, usesDefaultCeiling(planValues(member.plan)));
   return <SectionCard title={`${member.namespace}/${member.release}`} actions={<Badge variant="outline">{replicas} 个推理实例</Badge>}>
     <div className="fleet:min-w-0 fleet:space-y-3">
       <PropertyList variant="cell" items={memberProperties(member, true)} />
@@ -588,13 +588,11 @@ function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEd
   onRetry: () => void; onEditResources: () => void; changedCounts: Record<string, number>;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const minCards = rows.reduce((sum, row) => sum + row.selection.minCards, 0);
-  const maxCards = rows.reduce((sum, row) => sum + row.selection.maxCards, 0);
   return <SectionCard aria-label="推理服务清单预览" aria-busy={loading} className="fleet-resource-review fleet:min-w-0"
     title={<span>推理服务清单预览{loading && <Spinner className="fleet:size-4" />}</span>}
-    actions={<div className="fleet:flex fleet:items-center fleet:gap-2"><Badge variant="outline">{rows.length} 个推理服务 · 共 {countRange(minCards, maxCards)} 卡</Badge><Button type="button" size="sm" variant="ghost" onClick={onEditResources}><Pencil className="fleet:size-3.5" />返回第 2 步调整</Button></div>}>
+    actions={<div className="fleet:flex fleet:items-center fleet:gap-2"><Badge variant="outline">{rows.length} 个推理服务 · 共 {totalCardRange(rows)} 卡</Badge><Button type="button" size="sm" variant="ghost" onClick={onEditResources}><Pencil className="fleet:size-3.5" />返回第 2 步调整</Button></div>}>
     {error && <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>}
-    <ul className="fleet:space-y-3">{rows.map(({ group, recipe, selection, range }) => {
+    <ul className="fleet:space-y-3">{rows.map(({ group, recipe, selection, range, defaultCeiling }) => {
       const member = preview?.members.find((item) => item.groupId === group.id);
       return <li key={group.id} className="fleet-review-member">
         <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-2">
@@ -605,8 +603,8 @@ function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEd
         <ReviewProperties compact items={[
           {label:"显卡型号",value:group.product},
           {label:"部署配方",value:<span className="fleet:flex fleet:items-center fleet:gap-1">{recipe.id}<ReviewRecipeBadges model={model} recipe={recipe}/></span>},
-          {label:"实例数量",value:countRange(member?.minReplicas ?? range.minReplicas,member?.maxReplicas ?? range.maxReplicas)},
-          {label:"显卡数量",value:`${countRange(selection.minCards,selection.maxCards)} 卡`},
+          {label:"实例数量",value:countRange(member?.minReplicas ?? range.minReplicas,member?.maxReplicas ?? range.maxReplicas,defaultCeiling)},
+          {label:"显卡数量",value:`${countRange(selection.minCards,selection.maxCards,defaultCeiling)} 卡`},
         ]}/>
         {member && expanded[group.id] && <CodeBlock language="yaml" value={stringify(planValues(member.plan))} lineNumbers maxHeight="28rem" />}
         {member && <MemberWarnings member={member}/>}
@@ -821,10 +819,12 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const targetModel = site?.allowDeploy ? resolvedSelected : undefined;
   const models = catalog === undefined ? undefined : catalogsLoaded.get(catalog);
   const data = useMemo(() => site && inventory && targetModel ? { ...site, model: targetModel, gpuGroups: inventory } : undefined, [site, inventory, targetModel]);
-  const rows = useMemo(() => data && targetModel ? selectedRows(data, targetModel, groups) : [], [data, targetModel, groups]);
+  const rows = useMemo(() => data && targetModel
+    ? selectedRows(data, targetModel, groups).map(row => ({ ...row, defaultCeiling: drafts[row.group.id]?.defaultCeiling }))
+    : [], [data, targetModel, groups, drafts]);
   const committedRows = preview ? rows.map((row) => {
     const member = preview.members.find((item) => item.groupId === row.group.id);
-    return member ? { ...row, selection: member.selection ?? row.selection, range: { ...row.range, error: undefined, minReplicas: member.minReplicas, maxReplicas: member.maxReplicas } } : row;
+    return member ? { ...row, defaultCeiling: usesDefaultCeiling(planValues(member.plan)), selection: member.selection ?? row.selection, range: { ...row.range, error: undefined, minReplicas: member.minReplicas, maxReplicas: member.maxReplicas } } : row;
   }) : rows;
   const resolvingVersion = Object.values(groups).some((group) => group.resolvingVersion);
   const context = saved.execution ? recoveryContext : site;
@@ -976,7 +976,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         const fresh = targetModel.variants.find((variant) => variant.id === draft.recipe.id && variant.version === draft.recipe.version);
         if (fresh?.pd && !draft.recipe.pd) {
           const cards = recipeUnitCards(fresh);
-          next[groupId] = { ...draft, recipe: fresh, minCards: cards, maxCards: cards, autoscale: false };
+          next[groupId] = { ...draft, recipe: fresh, minCards: cards, maxCards: cards };
           changed = true;
         }
       }
@@ -1234,8 +1234,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         setProblem(`${group.product} · ${capacityError ?? "该配方版本与当前 GPU 资源组不兼容。"}`);
         return;
       }
-      const changedUnits = recipeUnitCards(recipe) !== recipeUnitCards(choice.recipe) || isPdRecipe(recipe) !== isPdRecipe(choice.recipe);
-      editGroup(group.id, changedUnits ? { ...recipeDefaults(recipe), manualVersion: choice.manualVersion } : { ...choice, recipe, resolvingVersion: false });
+      editGroup(group.id, { ...choice, recipe, resolvingVersion: false });
     }, (error: unknown) => {
       if (versionRequests.current.get(group.id) !== request) return;
       editGroup(group.id, previous);
@@ -1469,8 +1468,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const loadingInventory = step === 0 && !inventory && !inventoryError;
   const loadingStep = loadingModels || loadingInventory;
   const fillStep = !execution && step < 2;
-  const selectedMinCards = rows.reduce((total, { selection }) => total + selection.minCards, 0);
-  const selectedMaxCards = rows.reduce((total, { selection }) => total + selection.maxCards, 0);
+  const selectedCards = totalCardRange(rows);
   const backTarget = execution?.preview.targetId ?? site?.targetId;
 
   function leave() {
@@ -1559,7 +1557,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                     const current = groups[groupId];
                     const group = data.gpuGroups.find((item) => item.id === groupId);
                     if (!current || !group) return;
-                    const next = { ...current, minCards: selection.minCards, maxCards: selection.maxCards, autoscale: selection.minCards !== selection.maxCards };
+                    const next = { ...current, minCards: selection.minCards, maxCards: selection.maxCards };
                     if (selection.recipeVersion && selection.recipeVersion !== current.recipe.version && !current.resolvingVersion) selectVersion(group, next, selection.recipeVersion);
                     else if (current.minCards !== selection.minCards || current.maxCards !== selection.maxCards) editGroup(groupId,next);
                   }}/ >}
@@ -1583,7 +1581,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
               {step === 0 && (
                 <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-1 fleet:text-xs fleet:text-muted-foreground">
                   <span aria-live="polite" className="fleet:truncate" title={resolvedSelected?.label}>
-                    已选模型：<strong className="fleet:font-medium fleet:text-foreground">{resolvedSelected?.label ?? "未选择"}</strong> · 已选 {rows.length} 种显卡（共 {countRange(selectedMinCards, selectedMaxCards)} 卡）
+                    已选模型：<strong className="fleet:font-medium fleet:text-foreground">{resolvedSelected?.label ?? "未选择"}</strong> · 已选 {rows.length} 种显卡（共 {selectedCards} 卡）
                   </span>
                   <Button type="button" variant="ghost" size="icon-sm" title="定位已选模型" aria-label="定位已选模型" disabled={!resolvedSelected || working}
                     onClick={() => modelPicker.current?.locateSelected()}><Pin aria-hidden className="fleet:size-3.5" /></Button>
@@ -1593,7 +1591,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                 <p role="status" className="fleet:min-w-0 fleet:truncate fleet:text-xs fleet:text-muted-foreground">
                   {!rows.length ? "请选择至少一个可用 GPU 资源组"
                     : rows.some(({ group }) => draftValidity[group.id] !== true) ? "请完成各成员参数配置并处理上方校验提示后再继续"
-                    : <>已选 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{rows.length}</strong> 种显卡 · 共 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{countRange(selectedMinCards, selectedMaxCards)}</strong> 卡</>}
+                    : <>已选 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{rows.length}</strong> 种显卡 · 共 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{selectedCards}</strong> 卡</>}
                 </p>
               )}
               {step === 2 && (
