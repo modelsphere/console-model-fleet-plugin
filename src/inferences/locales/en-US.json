@@ -1469,6 +1469,10 @@
     },
     "scale": {
       "sectionElasticity": "Scaling strategy",
+      "enable": "Enable autoscaling",
+      "minLabel": "Min",
+      "maxLabel": "Max",
+      "fixedCount": "Fixed replicas",
       "fixedTitle": "Fixed replicas",
       "fixedDesc": "Keep a fixed instance count for predictable capacity or baselines.",
       "autoTitle": "Autoscaling",

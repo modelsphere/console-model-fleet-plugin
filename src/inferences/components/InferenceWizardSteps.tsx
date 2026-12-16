@@ -1159,12 +1159,14 @@ export function WizardScaleStep({
           </button>
         </div>
 
-        {form.scaler ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            {replicaField("scalerMin", defaultMinReplicas)}
-            {replicaField("scalerMax", defaultMaxReplicas)}
-          </div>
-        ) : replicaField("replicaCount", defaultReplicas)}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {form.scaler ? (
+            <>
+              {replicaField("scalerMin", defaultMinReplicas)}
+              {replicaField("scalerMax", defaultMaxReplicas)}
+            </>
+          ) : replicaField("replicaCount", defaultReplicas)}
+        </div>
         {budget && (
           <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-md bg-muted/40 px-3 py-2 text-sm tabular-nums" aria-live="polite">
             {counts && <strong className="font-medium">{t("wizard.scale.resources", {

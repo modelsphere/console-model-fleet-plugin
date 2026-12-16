@@ -1,4 +1,5 @@
-import { ArrowRight } from "lucide-react";
+import { Cpu } from "lucide-react";
+import { RecipeReplicaSetting } from "./RecipeReplicaSetting";
 import { clearReplicaBounds, countRange, replicaBounds, replicaSpec, usesDefaultCeiling } from "../../replicaBounds";
 import { COMMON_MEMBER_FORM_FIELDS, validateMemberCapabilities } from "../../memberConfig";
 import { MemberRuntimeDiagram } from "../../MemberRuntimeDiagram";
@@ -8,7 +9,6 @@ import {
   AlertDescription,
   Button,
   CodeBlock,
-  DataSelect,
   FieldSelect,
   FloatingField,
   FormSection,
@@ -50,6 +50,7 @@ import { EMPTY, formFromPlan, planRequest } from "../deployment-settings";
 import {
   configuredSharedKvInfo,
   WIZARD_STEPS,
+  effectiveWizardValues,
   getValuePath,
   type WizardStep,
 } from "../inference-wizard-lib";
@@ -797,25 +798,26 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   };
 
   const resources = (
-    <div className="min-w-0">
-      <div className="mb-1.5 text-xs text-muted-foreground">GPU 用量</div>
-      <div className="text-sm font-medium tabular-nums" aria-label="GPU 用量">
-        {counts ? `${cards} 卡 · ${replicas} 个副本` : "请检查副本配置"}
+    <div className="fleet-member-usage" aria-live="polite">
+      <Cpu aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0">
+        <div className="fleet-member-usage-caption flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span>GPU 用量</span>
+          {budget && <span>每副本 {budget.cardsPerReplica} 卡{effectiveGroup.freeCards != null && ` · 可用 ${effectiveGroup.freeCards} 卡`}</span>}
+        </div>
+        <div className="text-sm font-medium tabular-nums" aria-label="GPU 用量">
+          {counts ? `${cards} 卡 · ${replicas} 个副本` : "请检查副本配置"}
+        </div>
       </div>
-      {budget && <div className="mt-1 text-xs text-muted-foreground">
-        每副本 {budget.cardsPerReplica} 卡{effectiveGroup.freeCards != null && ` · 当前可用 ${effectiveGroup.freeCards} 卡`}
-      </div>}
     </div>
   );
   const strategy = (
-    <div>
-      <div className="mb-1.5 text-xs text-muted-foreground">弹性策略</div>
-      <button type="button" className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-        aria-label="调整弹性策略" onClick={() => setStep("scale")}>
-        {form.scaler ? t("wizard.scale.autoTitle") : t("wizard.scale.fixedTitle")}
-        <ArrowRight aria-hidden className="size-4" />
-      </button>
-    </div>
+    <RecipeReplicaSetting
+      form={form}
+      onChange={change}
+      defaults={effectiveWizardValues(variant?.values, form.edits, { profile: context?.profile, preset: form.preset })}
+      disabledReason={pd?.enabled ? t("wizard.scale.pdUnsupported") : budget?.lws ? t("wizard.scale.lwsUnsupported") : undefined}
+    />
   );
   return (
     <div
@@ -863,7 +865,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
             {(!props.inline || !yamlMode) && <>
             {step === "basics" && (
               <>
-                {!props.inline && <div className="grid gap-4 sm:grid-cols-2">{resources}{strategy}</div>}
                 {!props.inline && <SectionCard
                   title={entry.model.displayName || entry.model.name}
                 >
@@ -909,43 +910,23 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                     gpuSpecs={gpuSpecs}
                   />
                 </div>}
-                {!props.inline && <>
-                <FloatingField label="配方版本">
-                  <FieldSelect
-                    aria-label="配方版本"
-                    value={selection.recipeVersion || variant.version}
-                    options={[...new Set([variant.version, ...versions])].map(
-                      (version) => ({ value: version, label: version }),
-                    )}
-                    onValueChange={(version) =>
-                      void selectRecipe(selection.recipeId, version)
-                    }
-                    disabled={
-                      !props.adapter.loadRecipeVersion || versions.length === 0
-                    }
-                  />
-                </FloatingField>
-                </>}
-                {props.inline && <><div className="fleet-member-basics grid gap-5 rounded-lg border bg-muted/20 p-4 sm:grid-cols-3">
-                  {resources}
-                  <div>
-                    <label className="block text-xs text-muted-foreground mb-1.5">配方版本</label>
-                    <DataSelect
+                <div className="fleet-member-basics">
+                  <FloatingField label="配方版本">
+                    <FieldSelect
                       aria-label="配方版本"
                       value={selection.recipeVersion || variant.version}
                       options={[...new Set([variant.version, ...versions])].map(
                         (version) => ({ value: version, label: version }),
                       )}
-                      onValueChange={(version) =>
-                        void selectRecipe(selection.recipeId, version)
-                      }
-                      disabled={
-                        !props.adapter.loadRecipeVersion || versions.length === 0
-                      }
+                      onValueChange={(version) => void selectRecipe(selection.recipeId, version)}
+                      disabled={!props.adapter.loadRecipeVersion || versions.length === 0}
                     />
-                  </div>
+                  </FloatingField>
                   {strategy}
-                </div><MemberRuntimeDiagram values={mergeValues(rawValues, previewValues, parsed.values ?? {})} engine={variant.engine} chart={`${variant.chart.name} ${variant.chart.version}`} product={props.gpuGroup.product} cards={cards} replicas={replicas} onNavigate={setStep} /></>}
+                  {resources}
+                </div>
+                {!props.inline && budgetState.error && <p role="alert" className="text-sm text-destructive">{budgetState.error}</p>}
+                {props.inline && <MemberRuntimeDiagram values={mergeValues(rawValues, previewValues, parsed.values ?? {})} engine={variant.engine} chart={`${variant.chart.name} ${variant.chart.version}`} product={props.gpuGroup.product} cards={cards} replicas={replicas} onNavigate={setStep} />}
 
               </>
             )}

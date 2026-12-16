@@ -1457,6 +1457,10 @@
     },
     "scale": {
       "sectionElasticity": "弹性策略",
+      "enable": "开启扩缩容",
+      "minLabel": "最少",
+      "maxLabel": "最多",
+      "fixedCount": "固定副本数",
       "fixedTitle": "固定实例数",
       "fixedDesc": "按明确副本数保持固定规模，适合基准对照或独占场景。",
       "autoTitle": "自动扩缩容",

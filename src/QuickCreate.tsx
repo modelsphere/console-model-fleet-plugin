@@ -589,7 +589,12 @@ function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEd
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   return <SectionCard aria-label="推理服务清单预览" aria-busy={loading} className="fleet-resource-review fleet:min-w-0"
-    title={<span>推理服务清单预览{loading && <Spinner className="fleet:size-4" />}</span>}
+    title={
+      <span className="fleet:inline-flex fleet:items-center fleet:gap-2 fleet:whitespace-nowrap">
+        {loading && <Spinner className="fleet:size-4 fleet:shrink-0" />}
+        推理服务清单预览
+      </span>
+    }
     actions={<div className="fleet:flex fleet:items-center fleet:gap-2"><Badge variant="outline">{rows.length} 个推理服务 · 共 {totalCardRange(rows)} 卡</Badge><Button type="button" size="sm" variant="ghost" onClick={onEditResources}><Pencil className="fleet:size-3.5" />返回第 2 步调整</Button></div>}>
     {error && <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>}
     <ul className="fleet:space-y-3">{rows.map(({ group, recipe, selection, range, defaultCeiling }) => {
