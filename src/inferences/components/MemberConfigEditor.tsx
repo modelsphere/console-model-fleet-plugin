@@ -724,18 +724,8 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       mergedOverrides = withModelLabelNodeAffinity(mergedOverrides, autoModelLabelKey, "ready", { baseValues });
       if (generatedEditsYAML) {
         const parsedEdits = parseValues(generatedEditsYAML);
-        const editsPd = parsedEdits.pd as Record<string, unknown> | undefined;
-        const hasPdAffinityReplace = Boolean(
-          editsPd &&
-          typeof editsPd === "object" &&
-          !Array.isArray(editsPd) &&
-          (["prefill", "decode"] as const).some((role) => {
-            const roleCfg = editsPd[role] as Record<string, unknown> | undefined;
-            return Boolean(roleCfg && typeof roleCfg === "object" && !Array.isArray(roleCfg) && roleCfg.affinityReplace && typeof roleCfg.affinityReplace === "object" && !Array.isArray(roleCfg.affinityReplace));
-          }),
-        );
-        if (hasPdAffinityReplace) {
-          const updatedEdits = withModelLabelNodeAffinity(parsedEdits, autoModelLabelKey, "ready", { pdOnly: true });
+        const updatedEdits = withModelLabelNodeAffinity(parsedEdits, autoModelLabelKey, "ready", { existingOnly: true });
+        if (JSON.stringify(updatedEdits) !== JSON.stringify(parsedEdits)) {
           generatedEditsYAML = valuesYaml(updatedEdits);
         }
       }

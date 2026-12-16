@@ -12,17 +12,23 @@ function repoTail(value?: string): string {
   return parts.length ? parts[parts.length - 1] : trimmed;
 }
 
+function repoOrgAndName(value?: string): string {
+  const trimmed = (value ?? "").trim().replace(/^\/+|\/+$/g, "");
+  if (!trimmed) return "";
+  const parts = trimmed.split("/").filter(Boolean);
+  if (parts.length < 2) return "";
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
+
 export function matchesCatalogModel(
   file: DownloadedModelFile,
   model: Pick<WizardModel, "name" | "label" | "catalog" | "source">,
 ): boolean {
   if (file.matchedRecipe?.model) {
-    if (
+    return (
       file.matchedRecipe.model === model.name &&
       (!file.matchedRecipe.catalog || !model.catalog || file.matchedRecipe.catalog === model.catalog)
-    ) {
-      return true;
-    }
+    );
   }
   const modelKeys = new Set(
     [model.name, model.label, model.source?.hf, repoTail(model.source?.hf)]
@@ -33,6 +39,37 @@ export function matchesCatalogModel(
     .map(norm)
     .filter(Boolean);
   return fileKeys.some((key) => modelKeys.has(key));
+}
+
+/**
+ * Stronger match check used before automatically pre-filling a weight path or
+ * attaching a scheduling constraint without explicit user selection.
+ * Rejects contradictory matchedRecipe identities and requires either an exact
+ * matchedRecipe match or a full repo-id (`org/name`) match rather than a bare
+ * directory basename match.
+ */
+export function matchesCatalogModelStrict(
+  file: DownloadedModelFile,
+  model: Pick<WizardModel, "name" | "label" | "catalog" | "source">,
+): boolean {
+  if (file.matchedRecipe?.model) {
+    return (
+      file.matchedRecipe.model === model.name &&
+      (!file.matchedRecipe.catalog || !model.catalog || file.matchedRecipe.catalog === model.catalog)
+    );
+  }
+  const hf = (model.source?.hf ?? "").trim();
+  if (hf && hf.includes("/")) {
+    const expected = norm(hf);
+    const candidates = [file.name, file.source, repoOrgAndName(file.fullPath)]
+      .filter((item) => Boolean(item && item.includes("/")))
+      .map(norm)
+      .filter(Boolean);
+    return candidates.includes(expected);
+  }
+  const exactModel = norm(model.name);
+  if (!exactModel) return false;
+  return [file.name, file.source].map(norm).filter(Boolean).includes(exactModel);
 }
 
 export const DEFAULT_MODEL_LABEL_PREFIX = "model.modelsphere.dev";
@@ -48,6 +85,7 @@ export interface GroupedDownloadedPath {
   nodes: string[];
   sizeBytes?: number;
   matchesModel: boolean;
+  strictMatchesModel?: boolean;
 }
 
 export interface ResolvedModelWeightLabel {
@@ -82,6 +120,7 @@ export function groupDownloadedPaths(
     const normalizedPath = normalizeModelPath(file.fullPath);
     if (!normalizedPath) continue;
     const matched = model ? matchesCatalogModel(file, model) : false;
+    const strictMatched = model ? matchesCatalogModelStrict(file, model) : false;
     const eligible = file.eligible !== false;
     const key = validLabelKey(file.key);
     const labelPrefix = (file.labelPrefix ?? "").trim().replace(/\/+$/, "") || DEFAULT_MODEL_LABEL_PREFIX;
@@ -94,6 +133,7 @@ export function groupDownloadedPaths(
         if (file.node && !existing.eligibleNodes.includes(file.node)) existing.eligibleNodes.push(file.node);
       }
       existing.matchesModel = existing.matchesModel || matched;
+      existing.strictMatchesModel = Boolean(existing.strictMatchesModel || strictMatched);
       if (!existing.sizeBytes && file.sizeBytes) existing.sizeBytes = file.sizeBytes;
       continue;
     }
@@ -108,6 +148,7 @@ export function groupDownloadedPaths(
       nodes: file.node ? [file.node] : [],
       sizeBytes: file.sizeBytes,
       matchesModel: matched,
+      strictMatchesModel: strictMatched,
     });
   }
   return [...byIdentity.values()].sort(
@@ -161,7 +202,7 @@ export function resolveModelWeightLabel(
   }
 
   if (!model) return undefined;
-  const eligibleMatches = grouped.filter((item) => item.matchesModel && item.key && item.eligible);
+  const eligibleMatches = grouped.filter((item) => item.strictMatchesModel && item.key && item.eligible);
   if (!eligibleMatches.length) return undefined;
 
   if (preferred && preferred.size > 0) {
@@ -173,9 +214,15 @@ export function resolveModelWeightLabel(
       .filter((entry) => entry.hits > 0)
       .sort((a, b) => b.hits - a.hits || a.item.fullPath.localeCompare(b.item.fullPath) || a.item.key.localeCompare(b.item.key));
     if (!onPreferred.length) return undefined;
+    if (onPreferred.length > 1 && onPreferred[0].hits === onPreferred[1].hits && onPreferred[0].item.key !== onPreferred[1].item.key) {
+      return undefined;
+    }
     return toResolvedWeightLabel(onPreferred[0].item);
   }
 
+  if (eligibleMatches.length > 1 && new Set(eligibleMatches.map((item) => item.key)).size > 1) {
+    return undefined;
+  }
   return toResolvedWeightLabel(eligibleMatches[0]);
 }
 
@@ -278,6 +325,15 @@ function removeModelLabelFromAffinity(
   return Object.keys(affinity).length > 0 ? affinity : undefined;
 }
 
+function hasRequiredNodeSelectorTerms(rawAffinity: unknown): boolean {
+  if (!isPlainRecord(rawAffinity)) return false;
+  const na = rawAffinity.nodeAffinity;
+  if (!isPlainRecord(na)) return false;
+  const req = na.requiredDuringSchedulingIgnoredDuringExecution;
+  if (!isPlainRecord(req)) return false;
+  return Array.isArray(req.nodeSelectorTerms) && req.nodeSelectorTerms.length > 0;
+}
+
 /**
  * Injects a required nodeAffinity matchExpression (`<labelKey> In [<labelValue>]`)
  * into overrides.affinity (and any effective pd.<role>.affinityReplace),
@@ -290,7 +346,7 @@ export function withModelLabelNodeAffinity(
   overrides: Record<string, unknown> | undefined,
   labelKey: string,
   labelValue = "ready",
-  options?: { baseValues?: Record<string, unknown>; pdOnly?: boolean },
+  options?: { baseValues?: Record<string, unknown>; pdOnly?: boolean; existingOnly?: boolean },
 ): Record<string, unknown> {
   const next = isPlainRecord(overrides) ? structuredClone(overrides) : {};
   const trimmedKey = labelKey.trim();
@@ -298,7 +354,7 @@ export function withModelLabelNodeAffinity(
   const slash = trimmedKey.indexOf("/");
   const prefix = slash > 0 ? trimmedKey.slice(0, slash + 1) : "";
 
-  if (!options?.pdOnly) {
+  if (!options?.pdOnly && (!options?.existingOnly || hasRequiredNodeSelectorTerms(next.affinity))) {
     next.affinity = applyModelLabelToAffinity(next.affinity, trimmedKey, prefix, labelValue);
   }
 

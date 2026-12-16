@@ -173,7 +173,7 @@ export async function rebindMemberConfigDraft(api: Pick<import("./api").FleetApi
       { baseValues: draft.capabilities?.baseValues },
     );
     values[0] = request.overrides;
-    values[1] = withModelLabelNodeAffinity(values[1], nextAutoLabel, "ready", { pdOnly: true });
+    values[1] = withModelLabelNodeAffinity(values[1], nextAutoLabel, "ready", { existingOnly: true });
   }
   Object.assign(request, { release: member.release, namespace: member.namespace, serviceId: member.planRequest.serviceId, model: member.planRequest.model, catalog: member.planRequest.catalog, variant: recipe.id, version: member.planRequest.version, gpuProducts: member.planRequest.gpuProducts, gpuResource: member.planRequest.gpuResource, fromRelease: undefined, reuseSource: undefined, editsYAML: stringifyDraftYaml(values[1]), overridesYAML: undefined });
   // Final weight path comes from the review page, which is allowed to change after editing.

@@ -340,4 +340,29 @@ test("rebindMemberConfigDraft clears stale autoModelLabelKey when path no longer
       { key: "custom.dev/New-Model-22222222", operator: "In", values: ["ready"] },
     ],
   );
+
+  // 3. Top-level required nodeAffinity in user editsYAML also receives (and clears) the model label without dropping user zone rules.
+  const yamlDraft = {
+    ...draft,
+    planRequest: {
+      ...draft.planRequest,
+      editsYAML: [
+        "affinity:",
+        "  nodeAffinity:",
+        "    requiredDuringSchedulingIgnoredDuringExecution:",
+        "      nodeSelectorTerms:",
+        "        - matchExpressions:",
+        "            - key: topology.kubernetes.io/zone",
+        "              operator: In",
+        "              values: [az-2]",
+        "            - key: nvidia.com/gpu.product",
+        "              operator: In",
+        "              values: [H100]",
+      ].join("\n"),
+    },
+  };
+  await rebindMemberConfigDraft(api, member, yamlDraft, group, recipe, "served", undefined, "model.modelsphere.dev/Yaml-Model-33333333");
+  const yamlWithModel = composed.at(-1).editsYAML;
+  assert.match(yamlWithModel, /topology\.kubernetes\.io\/zone/);
+  assert.match(yamlWithModel, /model\.modelsphere\.dev\/Yaml-Model-33333333/);
 });

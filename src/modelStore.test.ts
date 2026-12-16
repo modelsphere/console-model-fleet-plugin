@@ -387,4 +387,96 @@ describe("resolveModelWeightLabel", () => {
       withoutModelLabelNodeAffinity(onlyAuto, "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", "ready"),
     ).toEqual({});
   });
+
+  it("rejects contradictory matchedRecipe and bare basename-only matches when auto-resolving weights", () => {
+    const contradictoryAndBasename: DownloadedModelFile[] = [
+      {
+        key: "QuantizedOrg-Qwen3-8B-deadbeef",
+        name: "QuantizedOrg/Qwen3-8B",
+        source: "Local",
+        node: "h800-36",
+        state: "ready",
+        eligible: true,
+        labelPrefix: "model.modelsphere.dev",
+        fullPath: "/weights/QuantizedOrg/Qwen3-8B",
+        matchedRecipe: { catalog: "quantized", model: "qwen3-8b-quantized" },
+      },
+      {
+        key: "OtherOrg-Qwen3-8B-cafebabe",
+        name: "OtherOrg/Qwen3-8B",
+        source: "Local",
+        node: "h800-36",
+        state: "ready",
+        eligible: true,
+        labelPrefix: "model.modelsphere.dev",
+        fullPath: "/weights/OtherOrg/Qwen3-8B",
+      },
+    ];
+    expect(
+      resolveModelWeightLabel(contradictoryAndBasename, model, {
+        preferredNodes: new Set(["h800-36"]),
+      }),
+    ).toBeUndefined();
+
+    // Full org/name match without matchedRecipe still resolves cleanly when unambiguous.
+    const exactOrgMatch: DownloadedModelFile[] = [
+      ...contradictoryAndBasename,
+      {
+        key: "Qwen-Qwen3-8B-a82fd547",
+        name: "Qwen/Qwen3-8B",
+        source: "Local",
+        node: "h800-36",
+        state: "ready",
+        eligible: true,
+        labelPrefix: "model.modelsphere.dev",
+        fullPath: "/weights/Qwen/Qwen3-8B",
+      },
+    ];
+    expect(
+      resolveModelWeightLabel(exactOrgMatch, model, {
+        preferredNodes: new Set(["h800-36"]),
+      }),
+    ).toMatchObject({
+      modelKey: "Qwen-Qwen3-8B-a82fd547",
+      fullPath: "/weights/Qwen/Qwen3-8B",
+    });
+  });
+
+  it("existingOnly mode updates top-level required nodeAffinity YAML edits without creating affinity where absent", () => {
+    const withoutAffinity = withModelLabelNodeAffinity(
+      { env: [{ name: "FOO", value: "bar" }] },
+      "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+      "ready",
+      { existingOnly: true },
+    );
+    expect(withoutAffinity).toEqual({ env: [{ name: "FOO", value: "bar" }] });
+
+    const withZoneAffinity = withModelLabelNodeAffinity(
+      {
+        affinity: {
+          nodeAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: {
+              nodeSelectorTerms: [
+                {
+                  matchExpressions: [
+                    { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+      "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+      "ready",
+      { existingOnly: true },
+    );
+    expect(
+      (withZoneAffinity.affinity as { nodeAffinity: { requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms: { matchExpressions: unknown[] }[] } } })
+        .nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    ).toEqual([
+      { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+      { key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547", operator: "In", values: ["ready"] },
+    ]);
+  });
 });
