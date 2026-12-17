@@ -730,7 +730,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const editDraft = (text: string) => {
     if (!variant || !defaultsRequest) return;
     invalidate();
-    if (yamlMode) setYamlBuffer(text);
+    setYamlBuffer(text);
     const values = readYaml(text).values;
     if (!values) {
       setForm({ ...form, edits: text });
@@ -742,9 +742,9 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   };
   const helmOverrides = useMemo(() => helm.data && parseValues(helm.data.overrides), [helm.data]);
   const helmData = useMemo(() => {
-    if (!helm.data || (!yamlMode && step !== "runtime")) return;
+    if (!helm.data || !yamlMode) return;
     return { defaults: helm.data.defaults, overrides: valuesYaml(mergeValues(helmOverrides, previewValues)) };
-  }, [helm.data, helmOverrides, previewValues, yamlMode, step]);
+  }, [helm.data, helmOverrides, previewValues, yamlMode]);
   const helmSource = {
     data: helmData, loading: helm.loading, error: helm.error,
     load: async () => { if (!helmData) helm.retry(); return helmData; },
@@ -927,6 +927,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
           >
             {props.inline && yamlMode && (
               <WizardYamlWorkspace
+                initiallyEditing
                 draft={draftText()}
                 onDraftChange={editDraft}
                 engine={variant.engine}
@@ -1041,17 +1042,14 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                   inline={props.inline}
                   localPathHelper={props.localPathHelper}
                 />
-                <FormSection title="启动参数与环境变量">
-                  <p className="text-xs text-muted-foreground">
-                    通过 extraArgs、extraEnv 等 Chart
-                    配置设置启动参数和环境变量。
-                  </p>
-                  <OverrideYaml
-                    value={props.inline ? draftText() : form.edits}
-                    onChange={props.inline ? editDraft : (edits) => change({ edits })}
-                    source={props.inline ? helmSource : undefined}
-                  />
-                </FormSection>
+                {!props.inline && (
+                  <FormSection title="启动参数与环境变量">
+                    <p className="text-xs text-muted-foreground">
+                      通过 extraArgs、extraEnv 等 Chart 配置设置启动参数和环境变量。
+                    </p>
+                    <OverrideYaml value={form.edits} onChange={(edits) => change({ edits })} />
+                  </FormSection>
+                )}
                 <FormSection title={t("deploy.sections.resources")}>
                   <ResourceRows
                     base={helmResources({

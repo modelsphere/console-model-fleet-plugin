@@ -700,6 +700,10 @@ it("shows the initial form values in custom YAML without copying chart defaults 
   });
   expect(initial).not.toContain("imagePullSecrets");
   expect(initial).not.toContain("draft-member");
+  const finalLines = container.querySelectorAll('section[aria-label="最终配置"] pre > div > span:last-child');
+  const final = parseValues([...finalLines].map(line => line.textContent).join("\n"));
+  expect(final).toMatchObject(parseValues(initial));
+  expect(final).toHaveProperty("imagePullSecrets");
   await input("自定义配置", initial.replace("replicaCount: 1", "replicaCount: 2") + "extraFlag: true\n");
   await click("编辑 YAML");
   expect(field("固定副本数")?.value).toBe("2");
@@ -729,7 +733,10 @@ it("loads chart defaults on step two and round-trips form values without persist
   await input("固定副本数", "2");
   await click("运行与资源");
   await input("模型权重目录", "/weights/custom");
+  expect(container.querySelector('button[aria-label="编辑 YAML"]')).toBeNull();
+  expect(field("自定义配置")).toBeUndefined();
   await click("编辑 YAML");
+  expect(field("自定义配置")?.readOnly).toBe(false);
   const pane = (name: string) => container.querySelector(`section[aria-label="${name}"]`)?.textContent;
   expect(pane("默认配置")).toContain("# from chart");
   expect(pane("最终配置")).toContain("from-site");

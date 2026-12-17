@@ -1495,6 +1495,7 @@ function ReadOnlyYamlHeader({ title, view }: { title: string; view: ReturnType<t
 }
 
 export function WizardYamlWorkspace({
+  initiallyEditing = false,
   draft,
   onDraftChange,
   onRetry,
@@ -1502,6 +1503,7 @@ export function WizardYamlWorkspace({
   engine,
   chartLabel,
 }: {
+  initiallyEditing?: boolean;
   draft: string;
   onDraftChange: (text: string) => void;
   onRetry?: () => void;
@@ -1510,6 +1512,7 @@ export function WizardYamlWorkspace({
   chartLabel: string;
 }) {
   const t = useT();
+  const [editing, setEditing] = useState(initiallyEditing);
   const editorRef = useRef<YamlTextareaHandle>(null);
   const defaultsRef = useRef<HTMLElement>(null);
   const finalRef = useRef<HTMLElement>(null);
@@ -1614,11 +1617,18 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")} {...paneEvents("custom")}>
-          <div className="ms-wizard-yaml-head">
-            <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
+        <section className="ms-wizard-yaml-pane" data-editable={editing} aria-label={t("wizard.yaml.custom")} {...paneEvents("custom")}>
+          <div className="ms-wizard-yaml-head flex-wrap">
             <div className="flex items-center gap-2">
-              <Badge variant="info">{t("wizard.yaml.editable")}</Badge>
+              <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
+              <Badge variant={editing ? "info" : "outline"}>{t(editing ? "wizard.yaml.editable" : "deploy.overrides.readOnly")}</Badge>
+            </div>
+            <div className="flex items-center gap-2">
+              {!editing && (
+                <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
+                  {t("deploy.overrides.editYaml")}
+                </Button>
+              )}
               <CopyButton text={draft} label="复制自定义配置" />
             </div>
           </div>
@@ -1628,7 +1638,7 @@ export function WizardYamlWorkspace({
               aria-label={t("wizard.yaml.custom")}
               invalid={Boolean(parsed.error)}
               value={draft}
-              onChange={onDraftChange}
+              onChange={editing ? onDraftChange : undefined}
               className="min-h-0 flex-1"
             />
           </div>

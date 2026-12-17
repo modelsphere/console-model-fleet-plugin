@@ -834,7 +834,7 @@
     },
     "overrides": {
       "editYaml": "Edit YAML",
-      "advanced": "Advanced editing",
+      "viewYaml": "View YAML",
       "warning": "Overrides take precedence over form, recipe and site values across upgrades. Lists are replaced in full.",
       "active": "This service’s edit.yaml overrides the following keys across upgrades",
       "invalid": "Not valid YAML",

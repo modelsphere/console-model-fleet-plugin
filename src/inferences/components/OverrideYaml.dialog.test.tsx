@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { setLocale } from "../test-support/i18n";
-import { OverrideYamlButton } from "./OverrideYaml";
+import { OverrideYaml, OverrideYamlButton } from "./OverrideYaml";
 import { YamlTextarea } from "./YamlTextarea";
 
 it("keeps the YAML highlight aligned at the end of both axes without a second scrolling layer", async () => {
@@ -38,7 +38,7 @@ it("keeps the YAML highlight aligned at the end of both axes without a second sc
   }
 });
 
-it("opens final values read-only and requires advanced editing on every open", async () => {
+it("keeps the field summary read-only and opens the editor directly from Edit YAML", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   setLocale("zh-CN");
   const container = document.body.appendChild(document.createElement("div"));
@@ -55,17 +55,28 @@ it("opens final values read-only and requires advanced editing on every open", a
     await act(async () => button!.click());
   };
   try {
-    await act(async () => root.render(<OverrideYamlButton value="" source={source} onChange={onChange} />));
-    await click("编辑 YAML");
+    await act(async () => root.render(<OverrideYaml value="" source={source} onChange={onChange} />));
+    const view = () => act(async () => container.querySelector("input")!.click());
+    const editor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="edit.yaml"]');
+    await view();
     const final = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="最终 values"]');
     expect(final()?.readOnly).toBe(true);
     expect(final()?.value).toContain("replicas: 2");
     expect(document.querySelector('textarea[aria-label="edit.yaml"]')).toBeNull();
-    await click("高级编辑");
-    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="edit.yaml"]')?.readOnly).toBe(false);
-    await click("取消");
     await click("编辑 YAML");
+    expect(editor()?.readOnly).toBe(false);
+    await click("取消");
+    await view();
     expect(final()?.readOnly).toBe(true);
+    await click("关闭");
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="编辑 YAML"]')!.click());
+    expect(editor()?.readOnly).toBe(false);
+    await click("取消");
+    await act(async () => root.render(<OverrideYamlButton value="" source={source} onChange={onChange} />));
+    await click("编辑 YAML");
+    expect(editor()?.readOnly).toBe(false);
+    expect(document.body.textContent).not.toContain("高级编辑");
+    await click("取消");
     expect(onChange).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());

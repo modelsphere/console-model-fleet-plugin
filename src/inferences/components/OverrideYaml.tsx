@@ -43,12 +43,16 @@ export function helmValuesQueryOptions(request: PlanRequest | undefined, opened:
 }
 
 function useDialogOpen(onOpenChange?: (open: boolean) => void) {
-  const [open, setOpen] = useState(false);
-  const set = (next: boolean) => {
-    setOpen(next);
-    onOpenChange?.(next);
+  const [mode, setMode] = useState<"view" | "edit" | null>(null);
+  const open = (next: "view" | "edit") => {
+    setMode(next);
+    if (!mode) onOpenChange?.(true);
   };
-  return [open, () => set(true), () => set(false)] as const;
+  const close = () => {
+    setMode(null);
+    onOpenChange?.(false);
+  };
+  return { mode, view: () => open("view"), edit: () => open("edit"), close };
 }
 
 // The Advanced section's Override YAML: a summary in the form, its editor in a dialog.
@@ -69,16 +73,16 @@ export function OverrideYaml({ value, onChange, source, onOpenChange }: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const t = useT();
-  const [open, view, close] = useDialogOpen(onOpenChange);
+  const { mode, view, edit, close } = useDialogOpen(onOpenChange);
   const paths = overridePaths(value);
   return (
     <>
       <FloatingField
-        label={t("deploy.overrides.editYaml")}
+        label={t("deploy.overrides.viewYaml")}
         hint={t("deploy.overrides.warning")}
         error={paths ? undefined : t("deploy.overrides.invalid")}
         action={
-          <Button variant="ghost" size="icon" className="size-8" aria-label={t("deploy.overrides.editYaml")} title={t("deploy.overrides.editYaml")} onClick={view}>
+          <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={t("deploy.overrides.editYaml")} title={t("deploy.overrides.editYaml")} onClick={edit}>
             <Pencil className="size-3.5" />
           </Button>
         }
@@ -98,7 +102,7 @@ export function OverrideYaml({ value, onChange, source, onOpenChange }: {
           className="cursor-pointer font-mono text-xs"
         />
       </FloatingField>
-      {open && <OverrideDialog value={value} source={source} onClose={close} onSave={(edits) => (onChange(edits), close())} />}
+      {mode && <OverrideDialog editing={mode === "edit"} onEdit={edit} value={value} source={source} onClose={close} onSave={(edits) => (onChange(edits), close())} />}
     </>
   );
 }
@@ -111,16 +115,16 @@ export function OverrideYamlButton({ value, onChange, source, disabled, onOpenCh
   onOpenChange?: (open: boolean) => void;
 }) {
   const t = useT();
-  const [open, view, close] = useDialogOpen(onOpenChange);
+  const { mode, edit, close } = useDialogOpen(onOpenChange);
   const paths = overridePaths(value);
   return (
     <>
-      <Button variant="outline" disabled={disabled} onClick={view}>
+      <Button type="button" variant="outline" disabled={disabled} onClick={edit}>
         <Pencil className="size-3.5" />
         {t("deploy.overrides.editYaml")}
         {!!paths?.length && <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{paths.length}</Badge>}
       </Button>
-      {open && <OverrideDialog value={value} source={source} onClose={close} onSave={(edits) => (onChange(edits), close())} />}
+      {mode && <OverrideDialog editing={mode === "edit"} onEdit={edit} value={value} source={source} onClose={close} onSave={(edits) => (onChange(edits), close())} />}
     </>
   );
 }
@@ -148,7 +152,9 @@ function loadedFor(values: HelmValues, editsText: string): Loaded | undefined {
   }
 }
 
-function OverrideDialog({ value, source, onClose, onSave }: {
+function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
+  editing: boolean;
+  onEdit: () => void;
   value: string;
   source?: HelmValuesSource;
   onClose: () => void;
@@ -156,7 +162,6 @@ function OverrideDialog({ value, source, onClose, onSave }: {
 }) {
   const t = useT();
   const o = (k: string, params?: Record<string, string | number>) => t(`deploy.overrides.${k}`, params);
-  const [advanced, setAdvanced] = useState(false);
   const [draft, setDraft] = useState(value);
   // Values read earlier for this form open the tabs straight away; otherwise load them on open.
   const [loaded, setLoaded] = useState(() => (source?.data ? loadedFor(source.data, value) : undefined));
@@ -168,7 +173,7 @@ function OverrideDialog({ value, source, onClose, onSave }: {
     setLoaded(l);
     setFinal(l.computed);
   }, [loaded, source?.data, draft]);
-  const [tab, setTab] = useState<Tab>(source ? "final" : "edit");
+  const [tab, setTab] = useState<Tab>(editing || !source ? "edit" : "final");
   // Two editors: edit.yaml is the overrides as stored, Final values the merged
   // values once the chart's are loaded. Switching tabs carries one into the other.
   const onFinal = tab === "final" && !!loaded;
@@ -202,7 +207,7 @@ function OverrideDialog({ value, source, onClose, onSave }: {
   // Leaving an editor carries its text into the other; a text that does not parse keeps its tab.
   const switchTab = (next: Tab) => {
     if (next === tab) return;
-    if (!advanced) return setTab(next);
+    if (!editing) return setTab(next);
     const edits = overridesNow();
     if (edits === undefined) return;
     if (onFinal || tab === "edit") {
@@ -224,7 +229,7 @@ function OverrideDialog({ value, source, onClose, onSave }: {
     setTab("final");
   };
   const save = () => {
-    if (!advanced) return;
+    if (!editing) return;
     const edits = overridesNow();
     if (edits !== undefined) onSave(edits);
   };
@@ -252,7 +257,7 @@ function OverrideDialog({ value, source, onClose, onSave }: {
       >
         <DialogHeader>
           <div className="flex items-center gap-1.5">
-            <DialogTitle>{advanced ? t("deploy.fields.edits") : o("editYaml")}</DialogTitle>
+            <DialogTitle>{o(editing ? "editYaml" : "viewYaml")}</DialogTitle>
             <FieldHint>{o("warning")}</FieldHint>
           </div>
           <DialogDescription className="sr-only">{o("warning")}</DialogDescription>
@@ -273,10 +278,10 @@ function OverrideDialog({ value, source, onClose, onSave }: {
                 {o("swiss")}
                 <Badge variant="secondary" className="h-4 px-1.5 text-[10px] text-muted-foreground">{o("readOnly")}</Badge>
               </TabsTrigger>
-              {(advanced || !source) && <TabsTrigger value="edit">{!advanced && <Lock className="size-3" />}{o("edit")}</TabsTrigger>}
+              {(editing || !source) && <TabsTrigger value="edit">{!editing && <Lock className="size-3" />}{o("edit")}</TabsTrigger>}
               <TabsTrigger value="final" className="text-primary hover:text-foreground data-active:text-primary dark:text-muted-foreground dark:hover:text-foreground dark:data-active:text-primary">
                 {o("final")}
-                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{o(advanced ? "recommended" : "readOnly")}</Badge>
+                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{o(editing ? "recommended" : "readOnly")}</Badge>
               </TabsTrigger>
             </TabsList>
             {source && (
@@ -318,15 +323,15 @@ function OverrideDialog({ value, source, onClose, onSave }: {
           <TabsContent value="edit" className={TAB}>
             <p className="flex items-center gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
               <TriangleAlert className="size-3.5 shrink-0" />
-              <span>{o(advanced ? "editHint" : "warning")}</span>
+              <span>{o(editing ? "editHint" : "warning")}</span>
             </p>
-            <YamlTextarea ref={editEditor} aria-label={o("edit")} invalid={tab === "edit" && !!read.error} value={draft} onChange={advanced ? setDraft : undefined} className="min-h-0 flex-1" />
+            <YamlTextarea ref={editEditor} aria-label={o("edit")} invalid={tab === "edit" && !!read.error} value={draft} onChange={editing ? setDraft : undefined} className="min-h-0 flex-1" />
           </TabsContent>
           <TabsContent value="final" className={TAB}>
             {loaded ? (
               <>
-                <p className="text-xs text-muted-foreground">{o(advanced ? "finalHint" : "warning")}</p>
-                <YamlTextarea ref={finalEditor} aria-label={o("final")} invalid={onFinal && !!read.error} value={final} onChange={advanced ? setText : undefined} className="min-h-0 flex-1" />
+                <p className="text-xs text-muted-foreground">{o(editing ? "finalHint" : "warning")}</p>
+                <YamlTextarea ref={finalEditor} aria-label={o("final")} invalid={onFinal && !!read.error} value={final} onChange={editing ? setText : undefined} className="min-h-0 flex-1" />
               </>
             ) : (
               <NotLoaded text={o(source?.loading ? "loading" : "notLoaded")} />
@@ -337,21 +342,21 @@ function OverrideDialog({ value, source, onClose, onSave }: {
           <Alert variant="destructive">
             <AlertDescription>{read.error ?? message(source?.error)}</AlertDescription>
           </Alert>
-        ) : advanced && edit && (
+        ) : editing && edit && (
           <p className="text-xs text-muted-foreground">{o("changes", { n: edit.changes })}</p>
         )}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            {t(advanced ? "common:actions.cancel" : "common:actions.close")}
+            {t(editing ? "common:actions.cancel" : "common:actions.close")}
           </Button>
-          {advanced ? (
+          {editing ? (
             <Button key="save" onClick={save} disabled={!!source?.loading || !!read.error}>
               {t("common:actions.save")}
             </Button>
           ) : (
-            <Button key="advanced" variant="outline" onClick={() => { setAdvanced(true); setTab("edit"); }}>
-              {o("advanced")}
+            <Button key="edit" type="button" variant="outline" onClick={() => { onEdit(); setTab("edit"); }}>
+              {o("editYaml")}
             </Button>
           )}
         </DialogFooter>
