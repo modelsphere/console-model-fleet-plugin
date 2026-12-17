@@ -1,7 +1,7 @@
 import type { MemberReplicaBudget, memberCardCounts } from "../member-config";
 import { countRange, replicaBounds } from "../../replicaBounds";
 import { CopyButton } from "@modelsphere/plugin-sdk";
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -63,7 +63,7 @@ import {
   topologyKindOf,
   type KvCacheTier,
 } from "@inferences/inference-wizard-lib";
-import { computedYaml, fieldYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml, type YamlField } from "@inferences/override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml, withoutYamlComments, type YamlField } from "@inferences/override-yaml";
 import { RecoveryFields } from "./RecoveryFields";
 import type { RecoverySettings } from "../recovery";
 import { KeySearch } from "./KeySearch";
@@ -1471,6 +1471,29 @@ export function WizardOperationsStep({
 
 type YamlPane = "defaults" | "custom" | "final";
 
+function useYamlView(yaml: string) {
+  const [hideComments, setHideComments] = useState(false);
+  const text = useMemo(() => hideComments ? withoutYamlComments(yaml) : yaml, [hideComments, yaml]);
+  return { text, hideComments, setHideComments };
+}
+
+function ReadOnlyYamlHeader({ title, view }: { title: string; view: ReturnType<typeof useYamlView> }) {
+  const t = useT();
+  const id = useId();
+  return (
+    <div className="ms-wizard-yaml-head flex-wrap">
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-medium">{title}</span>
+        <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
+      </div>
+      <div className="flex items-center gap-2">
+        <label htmlFor={id} className="cursor-pointer text-xs">{t("wizard.yaml.hideComments")}</label>
+        <Switch id={id} size="sm" aria-label={t("wizard.yaml.hideComments")} checked={view.hideComments} onCheckedChange={view.setHideComments} />
+      </div>
+    </div>
+  );
+}
+
 export function WizardYamlWorkspace({
   draft,
   onDraftChange,
@@ -1506,13 +1529,16 @@ export function WizardYamlWorkspace({
     }
   }, [source?.data, parsed]);
 
-  const defaults = useMemo(() => readYaml(defaultText), [defaultText]);
-  useEffect(() => () => clearTimeout(pendingClick.current), [defaultText, draft, finalPreview.text]);
+  // Search, navigation and copying use the same line numbers as the visible code.
+  const defaultView = useYamlView(defaultText);
+  const finalView = useYamlView(finalPreview.text);
+  const defaults = useMemo(() => readYaml(defaultView.text), [defaultView.text]);
+  useEffect(() => () => clearTimeout(pendingClick.current), [defaultView.text, draft, finalView.text]);
 
   function locate(sourcePane: YamlPane, field: YamlField) {
     for (const pane of ["defaults", "custom", "final"] as const) {
       if (pane === sourcePane) continue;
-      const keys = pane === "defaults" ? defaults.keys : pane === "custom" ? parsed.keys : keyLines(finalPreview.text);
+      const keys = pane === "defaults" ? defaults.keys : pane === "custom" ? parsed.keys : keyLines(finalView.text);
       const match = keys.findLast(key => key.id === field.id);
       if (!match) continue;
       if (pane === "custom") editorRef.current?.jumpTo(match.line, false);
@@ -1526,7 +1552,7 @@ export function WizardYamlWorkspace({
       if (event.type === "click" && event.detail > 1) return;
       const position = yamlClickPosition(event.target);
       if (!position) return;
-      const source = pane === "defaults" ? defaults : pane === "custom" ? parsed : readYaml(finalPreview.text);
+      const source = pane === "defaults" ? defaults : pane === "custom" ? parsed : readYaml(finalView.text);
       const onLine = source.keys.filter(key => key.line === position.line);
       const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
       if (!field) return;
@@ -1576,13 +1602,10 @@ export function WizardYamlWorkspace({
 
       <div className="ms-wizard-yaml-grid">
         <section ref={defaultsRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")} {...paneEvents("defaults")}>
-          <div className="ms-wizard-yaml-head">
-            <span className="text-xs font-medium">{t("wizard.yaml.defaults")}</span>
-            <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
-          </div>
+          <ReadOnlyYamlHeader title={t("wizard.yaml.defaults")} view={defaultView} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {defaultText ? (
-              <CodeBlock language="yaml" lineNumbers value={defaultText} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
+              <CodeBlock language="yaml" lineNumbers value={defaultView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
               <p className="p-3 text-xs text-muted-foreground">
                 {source?.loading ? t("deploy.overrides.loading") : t("deploy.overrides.notLoaded")}
@@ -1612,13 +1635,10 @@ export function WizardYamlWorkspace({
         </section>
 
         <section ref={finalRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")} {...paneEvents("final")}>
-          <div className="ms-wizard-yaml-head">
-            <span className="text-xs font-medium">{t("wizard.yaml.final")}</span>
-            <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
-          </div>
+          <ReadOnlyYamlHeader title={t("wizard.yaml.final")} view={finalView} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {finalPreview.text ? (
-              <CodeBlock language="yaml" lineNumbers value={finalPreview.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
+              <CodeBlock language="yaml" lineNumbers value={finalView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
               <p className="p-3 text-xs text-muted-foreground">{source?.data ? t("wizard.yaml.fixToPreview") : t(source?.loading ? "deploy.overrides.loading" : "deploy.overrides.notLoaded")}</p>
             )}

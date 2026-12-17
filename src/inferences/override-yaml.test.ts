@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys } from "./override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, withoutYamlComments } from "./override-yaml";
 
 const defaults = `# Engine replicas.
 replicaCount: 1
@@ -86,6 +86,28 @@ describe("override YAML", () => {
 
   it.each(["[]", "a: [", "a: 1\na: 2", "a: 1\n---\nb: 2", "!!set { a: null }", "a: !!set { b: null }", "a: .nan", "a: .inf", "a: &loop { recursive: *loop }"])("rejects invalid or non-mapping YAML: %s", (text) => {
     expect(() => parseValues(text)).toThrow();
+  });
+});
+
+describe("withoutYamlComments", () => {
+  it("hides standalone and trailing comments while keeping hashes inside values", () => {
+    const text = [
+      "# head", "engine: # defaults", "  # note", "  tag: 'v1 # stable'  # version",
+      '  flags: ["#debug", # flag', "    https://example.org/#part]", "  script: | # script",
+      "    #!/bin/sh", "    echo hello # shell comment", "  enabled: true # end",
+    ].join("\r\n");
+    const shown = withoutYamlComments(text);
+    expect(shown).toBe([
+      "engine:", "  tag: 'v1 # stable'", '  flags: ["#debug",', "    https://example.org/#part]",
+      "  script: |", "    #!/bin/sh", "    echo hello # shell comment", "  enabled: true",
+    ].join("\n"));
+    expect(parseValues(shown)).toEqual(parseValues(text));
+  });
+
+  it("preserves trailing newlines in multiline values adjacent to comment-only lines", () => {
+    const text = "a: |+\n  hello\n# note\n\nb: >+\n  world\n\n# end";
+    expect(parseValues(withoutYamlComments(text))).toEqual(parseValues(text));
+    expect(withoutYamlComments("# nothing\n# else")).toBe("");
   });
 });
 

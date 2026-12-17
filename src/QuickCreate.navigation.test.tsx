@@ -812,6 +812,44 @@ it("replaces default arrays verbatim in the YAML preview and Swiss request", asy
   ] });
 });
 
+it("hides comments independently in the two read-only YAML panes and uses visible lines for navigation and copy", async () => {
+  const defaults = "# chart\nengine:\n  # listener\n  port: 20 # default port\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const draft = "# keep me\nengine:\n  port: 30\n";
+  await input("自定义配置", draft);
+  const pane = (name: string) => container.querySelector<HTMLElement>(`section[aria-label="${name}"]`)!;
+  const toggle = (name: string) => act(() => pane(name).querySelector<HTMLElement>('[role="switch"]')!.click());
+  const left = pane("默认配置").querySelector("pre")!;
+  const right = pane("最终配置").querySelector("pre")!;
+  expect(pane("自定义配置").querySelector('[role="switch"]')).toBeNull();
+  expect(left.textContent).toContain("# listener");
+  expect(right.textContent).toContain("# listener");
+  await toggle("默认配置");
+  expect(left.textContent).not.toContain("#");
+  expect(right.textContent).toContain("# listener");
+  const rightPort = [...right.children].find(row => row.textContent?.includes("port: 30"))!;
+  vi.spyOn(rightPort, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 60, 100, 20));
+  left.children[1].lastElementChild!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  await ready(() => expect(right.scrollTop).toBe(60));
+  await toggle("最终配置");
+  await toggle("默认配置");
+  expect(left.textContent).toContain("# default port");
+  expect(right.textContent).not.toContain("#");
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  await act(async () => {
+    right.children[1].lastElementChild!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  expect(parseValues(clipboard.mock.calls[0][0])).toEqual({ engine: { port: 30 } });
+  await toggle("最终配置");
+  expect(right.textContent).toContain("# listener");
+  expect(field("自定义配置")?.value).toBe(draft);
+});
+
 it("locates YAML on single click and copies the clicked pane's branch on double click", async () => {
   const defaults = [
     "sidecar:", "  port: 10", "engine:", "  port: 20", "  onlyHere: true",

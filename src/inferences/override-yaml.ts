@@ -1,9 +1,34 @@
-import { isMap as isYamlMap, isNode, isScalar, isSeq, parseDocument, stringify, type Document } from "yaml";
+import { CST, isMap as isYamlMap, isNode, isScalar, isSeq, Lexer, parseDocument, stringify, type Document } from "yaml";
 
 export type Values = Record<string, unknown>;
 const isMap = (value: unknown): value is Values => !!value && typeof value === "object" && !Array.isArray(value);
 
 export const valuesYaml = (values: Values) => (Object.keys(values).length ? stringify(values) : "");
+
+// Preserve the original spelling and indentation of values, including # in
+// quoted strings, URLs and block scalars. Only discard YAML comment tokens.
+export function withoutYamlComments(text: string): string {
+  const lines: (string | null)[] = text.split(/\r?\n/);
+  let line = 0;
+  let scalar = false;
+  for (const token of new Lexer().lex(text)) {
+    if (!scalar && CST.tokenType(token) === "comment") {
+      const prefix = lines[line]!.slice(0, -token.length).replace(/[ \t]+$/, "");
+      lines[line] = prefix || null;
+      if (!prefix) {
+        // A blank line after a removed comment must not become part of a
+        // preceding |+ or >+ value. Keep its original terminating newline.
+        let end = line;
+        while (end + 1 < lines.length && !lines[end + 1]!.trim()) lines[++end] = null;
+        if (end === lines.length - 1) lines[end] = "";
+      }
+    }
+    // The lexer emits a marker before the raw text of a plain or block scalar.
+    scalar = token === CST.SCALAR;
+    if (token.includes("\n")) line += token.split("\n").length - 1;
+  }
+  return lines.filter(value => value !== null).join("\n");
+}
 
 // A mapping of values; an empty document is none.
 export function parseValues(text: string): Values {
