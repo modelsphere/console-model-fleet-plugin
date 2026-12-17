@@ -1,7 +1,7 @@
 import type { MemberReplicaBudget, memberCardCounts } from "../member-config";
 import { countRange, replicaBounds } from "../../replicaBounds";
 import { CopyButton } from "@modelsphere/plugin-sdk";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -17,6 +17,7 @@ import {
   Input,
   SectionCard,
   Switch,
+  useCopy,
 } from "@modelsphere/ui";
 import { FlaskConical, RefreshCw, Search, TriangleAlert } from "lucide-react";
 import type {
@@ -62,7 +63,7 @@ import {
   topologyKindOf,
   type KvCacheTier,
 } from "@inferences/inference-wizard-lib";
-import { computedYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml } from "@inferences/override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml, type YamlField } from "@inferences/override-yaml";
 import { RecoveryFields } from "./RecoveryFields";
 import type { RecoverySettings } from "../recovery";
 import { KeySearch } from "./KeySearch";
@@ -1468,6 +1469,8 @@ export function WizardOperationsStep({
   );
 }
 
+type YamlPane = "defaults" | "custom" | "final";
+
 export function WizardYamlWorkspace({
   draft,
   onDraftChange,
@@ -1487,6 +1490,8 @@ export function WizardYamlWorkspace({
   const editorRef = useRef<YamlTextareaHandle>(null);
   const defaultsRef = useRef<HTMLElement>(null);
   const finalRef = useRef<HTMLElement>(null);
+  const pendingClick = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const { copy, copied, failed } = useCopy();
   const parsed = useMemo(() => readYaml(draft), [draft]);
 
   const defaultText = source?.data?.defaults ?? "";
@@ -1501,22 +1506,39 @@ export function WizardYamlWorkspace({
     }
   }, [source?.data, source?.resolveCustom, parsed]);
 
-  const defaultKeys = useMemo(() => keyLines(defaultText), [defaultText]);
-  function locate(sourcePane: "defaults" | "custom" | "final", target: EventTarget) {
-    const position = yamlClickPosition(target);
-    if (!position) return;
-    // The merged preview changes on each keystroke. Index it only on demand.
-    const panes = { defaults: defaultKeys, custom: parsed.keys, final: keyLines(finalPreview.text) };
-    const onLine = panes[sourcePane].filter(key => key.line === position.line);
-    const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
-    if (!field) return;
+  const defaults = useMemo(() => readYaml(defaultText), [defaultText]);
+  useEffect(() => () => clearTimeout(pendingClick.current), [defaultText, draft, finalPreview.text]);
+
+  function locate(sourcePane: YamlPane, field: YamlField) {
     for (const pane of ["defaults", "custom", "final"] as const) {
       if (pane === sourcePane) continue;
-      const match = panes[pane].findLast(key => key.id === field.id);
+      const keys = pane === "defaults" ? defaults.keys : pane === "custom" ? parsed.keys : keyLines(finalPreview.text);
+      const match = keys.findLast(key => key.id === field.id);
       if (!match) continue;
       if (pane === "custom") editorRef.current?.jumpTo(match.line, false);
       else jumpInBlock(pane === "defaults" ? defaultsRef.current : finalRef.current, match.line);
     }
+  }
+
+  function paneEvents(pane: YamlPane) {
+    const handle = (event: MouseEvent<HTMLElement>) => {
+      clearTimeout(pendingClick.current);
+      if (event.type === "click" && event.detail > 1) return;
+      const position = yamlClickPosition(event.target);
+      if (!position) return;
+      const source = pane === "defaults" ? defaults : pane === "custom" ? parsed : readYaml(finalPreview.text);
+      const onLine = source.keys.filter(key => key.line === position.line);
+      const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
+      if (!field) return;
+      if (event.type === "dblclick") {
+        if (source.values) void copy(fieldYaml(source.values, field));
+        return;
+      }
+      // A double-click starts with a click. Leave the other panes in place
+      // while the user copies a field, and keep native textarea selection.
+      pendingClick.current = setTimeout(() => locate(pane, field), 250);
+    };
+    return { onClick: handle, onDoubleClick: handle };
   }
 
   return (
@@ -1525,7 +1547,9 @@ export function WizardYamlWorkspace({
         <div>
           <div className="flex flex-wrap items-baseline gap-2">
             <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
-            <span className="text-xs text-muted-foreground">{t("wizard.yaml.locate")}</span>
+            <span role="status" className={failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+              {t(copied ? "wizard.yaml.copied" : failed ? "wizard.yaml.copyFailed" : "wizard.yaml.locate")}
+            </span>
           </div>
           <p className="text-xs text-muted-foreground">{t("deploy.overrides.arrayHint")}</p>
         </div>
@@ -1536,7 +1560,7 @@ export function WizardYamlWorkspace({
       </div>
 
       <KeySearch
-        keys={parsed.keys.length ? parsed.keys : defaultKeys}
+        keys={parsed.keys.length ? parsed.keys : defaults.keys}
         onJump={line => parsed.keys.length ? editorRef.current?.jumpTo(line) : jumpInBlock(defaultsRef.current, line)}
       />
 
@@ -1551,7 +1575,7 @@ export function WizardYamlWorkspace({
       )}
 
       <div className="ms-wizard-yaml-grid">
-        <section ref={defaultsRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")} onDoubleClick={e => locate("defaults", e.target)}>
+        <section ref={defaultsRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")} {...paneEvents("defaults")}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.defaults")}</span>
             <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
@@ -1567,7 +1591,7 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")} onDoubleClick={e => locate("custom", e.target)}>
+        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")} {...paneEvents("custom")}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
             <div className="flex items-center gap-2">
@@ -1587,7 +1611,7 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section ref={finalRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")} onDoubleClick={e => locate("final", e.target)}>
+        <section ref={finalRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")} {...paneEvents("final")}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.final")}</span>
             <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>

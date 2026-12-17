@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, withDefaultArrays } from "./override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, withDefaultArrays } from "./override-yaml";
 
 const defaults = `# Engine replicas.
 replicaCount: 1
@@ -108,6 +108,28 @@ describe("keyLines", () => {
     const value = keyLines("env:\n  - name: B\n    value: 3").at(-1)!;
     expect(value.id).toBe(keys.at(-1)!.id);
     expect(value.id).not.toBe(keys.find(k => k.path === "env[0].value")!.id);
+  });
+});
+
+describe("fieldYaml", () => {
+  it("copies only the selected subtree with exact parent keys and scalar types", () => {
+    const { values, keys } = readYaml('pod:\n  "a.b": {enabled: false, count: 0, tag: "01", unset: null}\n  extra: remove\nother: remove');
+    const copy = (path: string) => parseValues(fieldYaml(values!, keys.find(k => k.path === path)!));
+    expect(copy("pod.a.b")).toEqual({ pod: { "a.b": { enabled: false, count: 0, tag: "01", unset: null } } });
+    expect(copy("pod.a.b.count")).toEqual({ pod: { "a.b": { count: 0 } } });
+    expect(copy("pod.a.b.unset")).toEqual({ pod: { "a.b": { unset: null } } });
+  });
+
+  it("keeps the selected list entry and its named parents without copying unrelated fields", () => {
+    const { values, keys } = readYaml([
+      "containers:", "  - name: first", "  - name: second", "    image: omit",
+      "    env:", "      - name: A", "      - name: B", "        value: |", "          one", "          two",
+      "    ports:", "      - port: 80", "      - port: 443",
+    ].join("\n"));
+    const copy = (path: string) => parseValues(fieldYaml(values!, keys.find(k => k.path === path)!));
+    expect(copy("containers[1].env[1].value")).toEqual({ containers: [{ name: "second", env: [{ name: "B", value: "one\ntwo\n" }] }] });
+    expect(copy("containers[1].ports[1].port")).toEqual({ containers: [{ name: "second", ports: [{ port: 443 }] }] });
+    expect(copy("containers[1].name")).toEqual({ containers: [{ name: "second" }] });
   });
 });
 

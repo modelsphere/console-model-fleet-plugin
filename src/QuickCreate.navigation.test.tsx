@@ -812,7 +812,7 @@ it("uses the same default-first arrays in the YAML preview and Swiss request, ke
   ] });
 });
 
-it("locates matching YAML fields from any pane without moving unrelated panes or changing the draft", async () => {
+it("locates YAML on single click and copies the clicked pane's branch on double click", async () => {
   const defaults = [
     "sidecar:", "  port: 10", "engine:", "  port: 20", "  onlyHere: true",
     "env:", "  - name: A", "    value: one", "  - name: B", "    value: two",
@@ -837,24 +837,50 @@ it("locates matching YAML fields from any pane without moving unrelated panes or
     });
   }
   [...rows.children].forEach((row, i) => Object.defineProperty(row, "offsetTop", { value: i * 20 }));
-  const doubleClick = (element: Element) => element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const singleClick = (element: Element) => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    vi.advanceTimersByTime(300);
+  };
+  const doubleClick = (element: Element) => act(async () => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    vi.advanceTimersByTime(300);
+  });
   const scrolls = () => [left.scrollTop, editor.scrollTop, right.scrollTop];
-  editor.scrollTop = 7;
-  editor.setSelectionRange(text.indexOf("port"), text.indexOf("port") + 4);
-  doubleClick(editor);
-  expect(scrolls()).toEqual([60, 7, 60]); // engine.port, not sidecar.port
-  doubleClick(left.children[9].lastElementChild!); // env[name=B].value
-  expect(scrolls()).toEqual([60, 100, 180]);
-  expect(editor.selectionStart).toBe(text.indexOf("port"));
-  doubleClick(right.children[4].lastElementChild!); // onlyHere is absent from the draft
-  expect(scrolls()).toEqual([80, 100, 180]);
-  const extra = [...right.children].find(row => row.textContent?.includes("extra: true"));
-  doubleClick(extra!.lastElementChild!); // extra is absent from defaults
-  expect(scrolls()).toEqual([80, 120, 180]);
-  editor.setSelectionRange(2, 2);
-  doubleClick(editor); // comment
-  expect(scrolls()).toEqual([80, 120, 180]);
-  expect(editor.value).toBe(text);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    editor.scrollTop = 7;
+    editor.setSelectionRange(text.indexOf("port"), text.indexOf("port"));
+    singleClick(editor);
+    expect(scrolls()).toEqual([60, 7, 60]); // engine.port, not sidecar.port
+    singleClick(left.children[9].lastElementChild!); // env[name=B].value
+    expect(scrolls()).toEqual([60, 100, 180]);
+    expect(editor.selectionStart).toBe(text.indexOf("port"));
+    singleClick(right.children[4].lastElementChild!); // onlyHere is absent from the draft
+    expect(scrolls()).toEqual([80, 100, 180]);
+    const extra = [...right.children].find(row => row.textContent?.includes("extra: true"));
+    singleClick(extra!.lastElementChild!); // extra is absent from defaults
+    expect(scrolls()).toEqual([80, 120, 180]);
+    expect(clipboard).not.toHaveBeenCalled();
+
+    await doubleClick(left.children[3].lastElementChild!);
+    await doubleClick(editor);
+    await doubleClick(right.children[9].lastElementChild!);
+    editor.setSelectionRange(2, 2);
+    await doubleClick(editor); // comment
+    expect(clipboard.mock.calls.map(([yaml]) => parseValues(yaml))).toEqual([
+      { engine: { port: 20 } },
+      { engine: { port: 30 } },
+      { env: [{ name: "B", value: "changed" }] },
+    ]);
+    expect(container.textContent).toContain("已复制字段值和父级结构");
+    expect(scrolls()).toEqual([80, 120, 180]);
+    expect(editor.value).toBe(text);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("waits for missing array defaults, then revalidates the same custom draft after retry", async () => {

@@ -146,6 +146,8 @@ export interface KeyLine {
 
 export interface YamlField extends KeyLine {
   column: number;
+  // The actual mapping keys and sequence indexes in this pane.
+  segments: (string | number)[];
   // Unlike the search label, this distinguishes literal dots in keys and
   // follows named list items even when the merged list has a different order.
   id: string;
@@ -170,27 +172,47 @@ function documentKeys(document: Document, text: string): YamlField[] {
     return lo;
   };
   const out: YamlField[] = [];
-  const walk = (node: unknown, prefix: string, parentId: string) => {
+  const walk = (node: unknown, prefix: string, parentId: string, parents: (string | number)[]) => {
     if (isYamlMap(node)) {
       for (const pair of node.items) {
         const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
         const path = prefix ? `${prefix}.${key}` : key;
         const id = `${parentId}.${JSON.stringify(key)}`;
+        const segments = [...parents, key];
         const at = isNode(pair.key) ? pair.key.range?.[0] : undefined;
         if (at !== undefined) {
           const line = lineOf(at);
-          out.push({ path, line, column: at - starts[line], id });
+          out.push({ path, line, column: at - starts[line], id, segments });
         }
-        walk(pair.value, path, id);
+        walk(pair.value, path, id, segments);
       }
     } else if (isSeq(node)) node.items.forEach((item, i) => {
       const name = isYamlMap(item) ? item.get("name", true) : undefined;
       const key = isScalar(name) ? `name=${JSON.stringify(name.value)}` : i;
-      walk(item, `${prefix}[${i}]`, `${parentId}[${key}]`);
+      walk(item, `${prefix}[${i}]`, `${parentId}[${key}]`, [...parents, i]);
     });
   };
-  walk(document.contents, "", "");
+  walk(document.contents, "", "", []);
   return out;
+}
+
+// Copy the selected subtree under its original parents. A sequence contributes
+// just the selected entry, with its name so that pasting targets the same item.
+export function fieldYaml(values: Values, field: YamlField): string {
+  const pick = (value: unknown, depth: number): unknown => {
+    if (depth === field.segments.length) return value;
+    const segment = field.segments[depth];
+    if (typeof segment === "number" && Array.isArray(value)) {
+      const item = value[segment];
+      const child = pick(item, depth + 1);
+      return [isMap(item) && Object.hasOwn(item, "name") && isMap(child) ? { name: item.name, ...child } : child];
+    }
+    if (typeof segment === "string" && isMap(value) && Object.hasOwn(value, segment)) {
+      return { [segment]: pick(value[segment], depth + 1) };
+    }
+    throw new Error("YAML field is missing");
+  };
+  return stringify(pick(values, 0));
 }
 
 // The keys matching query, ignoring case: a key named it first, then a path
