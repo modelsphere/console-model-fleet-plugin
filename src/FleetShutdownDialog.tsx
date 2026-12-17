@@ -113,7 +113,7 @@ export function FleetShutdownDialog({ fleet, api, canShutdown, shutdownUnavailab
             <DialogDescription>关闭模型服务，停止下列推理实例。开机后可恢复服务。</DialogDescription>
           )}
         </DialogHeader>
-        <div className="fleet:max-h-[60dvh] fleet:space-y-3 fleet:overflow-y-auto">
+        <div className="fleet-operation-scroll fleet:max-h-[60dvh] fleet:space-y-3 fleet:overflow-y-auto">
           {shutdownUnavailable && (
             <Alert variant="warning">
               <AlertDescription>此集群的后台关机未启用。需要启动关机任务并配置 Swiss 服务凭据。</AlertDescription>
