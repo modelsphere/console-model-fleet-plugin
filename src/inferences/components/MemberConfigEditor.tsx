@@ -65,7 +65,7 @@ import {
   memberTopologyValues,
   validateMemberPlan,
 } from "../member-config";
-import { customArrays, parseValues, readYaml, valuesYaml, withDefaultArrays } from "../override-yaml";
+import { parseValues, readYaml, valuesYaml } from "../override-yaml";
 import {
   mergeValues,
   planValues,
@@ -88,7 +88,7 @@ import {
   WizardScaleStep,
   WizardYamlWorkspace,
 } from "./InferenceWizardSteps";
-import { customYaml, explicitChanges, syncMemberYaml } from "../member-yaml";
+import { customYaml, syncMemberYaml } from "../member-yaml";
 import { useMemberHelmValues } from "./useMemberHelmValues";
 import { OverrideYaml } from "./OverrideYaml";
 import "./inference-wizard.css";
@@ -208,7 +208,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const [step, setStep] = useState<WizardStep>("basics");
   const [yamlMode, setYamlMode] = useState(false);
   const [yamlBuffer, setYamlBuffer] = useState<string>();
-  const [yamlArrays, setYamlArrays] = useState(() => props.draft?.editorState?.yamlArrays ?? {});
   const [maximized, setMaximized] = useState(false);
   const [versions, setVersions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -523,7 +522,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       return next;
     });
   };
-  const parsed = useMemo(() => readYaml(form.edits), [form.edits]);
+  const parsed = readYaml(form.edits);
   const rawValues = mergeValues(
     variant?.values ?? {},
     context?.profile?.extra ?? {},
@@ -664,41 +663,9 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       routeOptions,
     );
   };
-  // Fetch the chart once per member/recipe, independently of keystrokes and
-  // even when the saved YAML draft is incomplete. Overlay current values locally.
-  const seed = initialForm.current;
-  const initialRecovery = useMemo(() => recoverySettings(mergeValues(variant?.values, context?.profile?.extra)), [variant, context]);
-  const defaultsRequest = useMemo(() => {
-    if (!props.inline || loading || !seed || !entry || !variant || !context) return;
-    const generated = generate(seed, initialRecovery);
-    return { ...generated, overrides: {}, editsYAML: undefined };
-  }, [props.inline, loading, seed, entry, variant, context, selection.recipeVersion, initialRecovery]);
-  const helm = useMemberHelmValues(props.adapter.helmValues, defaultsRequest);
-  const project = (current: Form, settings: typeof recovery) => {
-    const request = generate(current, settings);
-    return mergeValues(request.overrides, { model: { localPath: current.localPath } });
-  };
-  const baseline = useMemo(() => defaultsRequest && seed ? project(seed, initialRecovery) : {}, [defaultsRequest]);
-  const current = useMemo(() => defaultsRequest ? project(form, recovery) : {}, [defaultsRequest, form, recovery]);
-  const arrayDefaults = props.inline ? helm.defaults : variant?.values;
-  // A YAML array may round-trip into a form field. Track its raw items until
-  // that control changes, including across step changes and draft restores.
-  const formOnly = useMemo(() => explicitChanges(yamlArrays, current), [yamlArrays, current]);
-  const formArrays = useMemo(() => customArrays(current, formOnly), [current, formOnly]);
-  const customEdits = useMemo(() => parsed.values && withDefaultArrays(parsed.values, arrayDefaults), [arrayDefaults, parsed.values]);
-  const needsDefaults = props.adapter.helmValues && !arrayDefaults &&
-    (Object.keys(formArrays).length > 0 || Object.keys(customArrays(parsed.values ?? {}, {})).length > 0);
-  const requestFor = (): PlanRequest => {
+  const requestFor = (checkedForm: Form): PlanRequest => {
     if (!context || !entry || !variant) throw new Error("成员配置尚未加载。");
-    const generated = generate(form);
-    // The custom pane includes both structured changes and manual YAML.
-    // Keep each list in its owning layer, before Fleet validates the request.
-    if (arrayDefaults) {
-      if (Object.keys(formArrays).length) {
-        generated.overrides = mergeValues(generated.overrides, withDefaultArrays(formArrays, arrayDefaults));
-      }
-      if (customEdits) generated.editsYAML = valuesYaml(customEdits) || undefined;
-    }
+    const generated = generate(checkedForm);
     let previousOverrides = mergeValues(
       props.initialPlanRequest.overrides as Record<string, unknown> | undefined,
       parseValues(String(props.initialPlanRequest.overridesYAML || "")),
@@ -715,7 +682,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       );
     const { node: _node, modelKey: _modelKey, labelPrefix: _labelPrefix, ...initialRequest } = props.initialPlanRequest;
     delete previousOverrides.replicaCount;
-    if (form.scaler || initialForm.current?.scaler) clearReplicaBounds(previousOverrides);
+    if (checkedForm.scaler || initialForm.current?.scaler) clearReplicaBounds(previousOverrides);
     else clearReplicaBounds({ scaler: previousOverrides.scaler });
     const locked = memberLockedRequest(
       {
@@ -730,7 +697,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     );
     const edits = parseValues(locked.editsYAML || "");
     const effective = mergeValues(variant.values, context.profile?.extra, locked.overrides, edits);
-    const shared = configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits });
+    const shared = configuredSharedKvInfo({ profile: context.profile, variant, preset: checkedForm.preset, edits });
     validateMemberCapabilities(effective, variant.chart, variant.engine, shared.backends);
     if (pinnedNode && (effective.nodeSelector as Record<string, unknown> | undefined)?.["kubernetes.io/hostname"] !== pinnedNode.Name) throw new Error("不能修改预填的指定节点，请返回资源选择重新配置。");
     return locked;
@@ -738,11 +705,27 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const previewValues = useMemo(() => {
     if (!context || !entry || !variant) return {};
     try {
-      return requestFor().overrides ?? {};
+      return requestFor(form).overrides ?? {};
     } catch {
       return {};
     }
-  }, [form, context, entry, selection.recipeVersion, recovery, arrayDefaults, formArrays, customEdits]);
+  }, [form, context, entry, selection.recipeVersion, recovery]);
+  // Fetch the chart once per member/recipe, independently of keystrokes and
+  // even when the saved YAML draft is incomplete. Overlay current values locally.
+  const seed = initialForm.current;
+  const initialRecovery = useMemo(() => recoverySettings(mergeValues(variant?.values, context?.profile?.extra)), [variant, context]);
+  const defaultsRequest = useMemo(() => {
+    if (!props.inline || loading || !seed || !entry || !variant || !context) return;
+    const generated = generate(seed, initialRecovery);
+    return { ...generated, overrides: {}, editsYAML: undefined };
+  }, [props.inline, loading, seed, entry, variant, context, selection.recipeVersion, initialRecovery]);
+  const helm = useMemberHelmValues(props.adapter.helmValues, defaultsRequest);
+  const project = (current: Form, settings: typeof recovery) => {
+    const request = generate(current, settings);
+    return mergeValues(request.overrides, { model: { localPath: current.localPath } });
+  };
+  const baseline = useMemo(() => defaultsRequest && seed ? project(seed, initialRecovery) : {}, [defaultsRequest]);
+  const current = useMemo(() => defaultsRequest ? project(form, recovery) : {}, [defaultsRequest, form, recovery]);
   const draftText = () => yamlBuffer ?? customYaml(baseline, current, form.edits, parsed.values);
   const editDraft = (text: string) => {
     if (!variant || !defaultsRequest) return;
@@ -754,7 +737,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       return;
     }
     const next = syncMemberYaml(text, values, baseline, current, form, recovery, variant, gpuSpecs, project);
-    setYamlArrays(customArrays(values, formOnly));
     setForm(next.form);
     setRecovery(next.recovery);
   };
@@ -765,7 +747,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   }, [helm.data, helmOverrides, previewValues, yamlMode, step]);
   const helmSource = {
     data: helmData, loading: helm.loading, error: helm.error,
-    resolveCustom: (values: Record<string, unknown>) => withDefaultArrays(values, arrayDefaults, formOnly),
     load: async () => { if (!helmData) helm.retry(); return helmData; },
   };
   const draftCallbacks = useRef({ change: props.onDraftChange, validity: props.onValidityChange, selection: props.onSelectionChange });
@@ -776,22 +757,19 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     let failure = parsed.error || budgetState.error || (recipeLoading ? "正在加载配方…" : "");
     try {
       if (failure) throw new Error(failure);
-      if (needsDefaults) {
-        throw new Error(t(helm.error ? "deploy.overrides.arrayLoadError" : "deploy.overrides.loading"));
-      }
       if (affinityInvalid(form.affinity)) throw new Error("请修正节点亲和性规则。");
       if (!inputsAnswered(inputs, form.inputs)) throw new Error("请填写配方要求的输入。");
-      request = requestFor() as Record<string, unknown>;
+      request = requestFor(form) as Record<string, unknown>;
     } catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
     const currentSelection = { ...selection, recipeVersion: selection.recipeVersion || variant.version, minCards: budgetState.counts?.minCards ?? selection.minCards, maxCards: budgetState.counts?.maxCards ?? selection.maxCards };
     const commonYaml = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway", "localKVOffload", "storageKVOffload"];
     const originalEdits = readYaml(initialForm.current?.edits || "").values || {};
     const hasCommonChanges = COMMON_MEMBER_FORM_FIELDS.some((key) => JSON.stringify(form[key]) !== JSON.stringify(initialForm.current?.[key])) || commonYaml.some((key) => JSON.stringify(parsed.values?.[key]) !== JSON.stringify(originalEdits[key])) || JSON.stringify(recovery) !== JSON.stringify(recoverySettings(mergeValues(variant.values, context.profile?.extra)));
-    const snapshot: MemberConfigDraft = { initialCards, capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { yamlArrays, form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
+    const snapshot: MemberConfigDraft = { initialCards, capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
     draftCallbacks.current.change?.(snapshot);
     draftCallbacks.current.validity?.(!failure);
     draftCallbacks.current.selection?.(currentSelection);
-  }, [loading, form, recovery, method, entry, selection, recipeLoading, context, arrayDefaults, helm.error, yamlArrays]);
+  }, [loading, form, recovery, method, entry, selection, recipeLoading, context]);
 
   const compose = async (save: boolean) => {
     if (!context || !entry || !variant || busy || recipeLoading) return;
@@ -805,7 +783,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       if (!inputsAnswered(inputs, form.inputs))
         throw new Error("请填写配方要求的输入后再保存。");
       if (budgetState.error) throw new Error(budgetState.error);
-      const request = requestFor();
+      const request = requestFor(form);
       memberCardCounts(
         mergeValues(
           variant.values,
@@ -1021,7 +999,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                   {resources}
                 </div>
                 {!props.inline && budgetState.error && <p role="alert" className="text-sm text-destructive">{budgetState.error}</p>}
-                {props.inline && <MemberRuntimeDiagram values={mergeValues(rawValues, previewValues, customEdits)} engine={variant.engine} chart={`${variant.chart.name} ${variant.chart.version}`} product={props.gpuGroup.product} cards={cards} replicas={replicas} onNavigate={setStep} />}
+                {props.inline && <MemberRuntimeDiagram values={mergeValues(rawValues, previewValues, parsed.values ?? {})} engine={variant.engine} chart={`${variant.chart.name} ${variant.chart.version}`} product={props.gpuGroup.product} cards={cards} replicas={replicas} onNavigate={setStep} />}
 
               </>
             )}
@@ -1224,7 +1202,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                   engine={variant.engine}
                   chartLabel={`${variant.chart.name} ${variant.chart.version}`}
                   source={{
-                    resolveCustom: values => withDefaultArrays(values, variant.values),
                     data: {
                       defaults: valuesYaml(variant.values ?? {}),
                       overrides: valuesYaml(

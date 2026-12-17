@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, withDefaultArrays } from "./override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys } from "./override-yaml";
 
 const defaults = `# Engine replicas.
 replicaCount: 1
@@ -187,58 +187,10 @@ describe("mergeValues", () => {
   });
 });
 
-describe("member custom arrays", () => {
-  it("unions nested arrays in first-seen order and compares objects by content", () => {
-    const defaults = {
-      flags: [1, "1", false, 1],
-      engine: { env: [{ key: "A", value: { items: [1, 2] } }], unused: ["x"] },
-    };
-    const custom = {
-      flags: [false, null, 2, null],
-      engine: { env: [
-        { value: { items: [1, 2] }, key: "A" },
-        { key: "A", value: { items: [2, 1] } },
-        { name: "B" }, { name: "B" },
-      ] },
-    };
-    const result = withDefaultArrays(custom, defaults);
-    expect(result).toEqual({
-      flags: [1, "1", false, null, 2],
-      engine: { env: [
-        { key: "A", value: { items: [1, 2] } },
-        { key: "A", value: { items: [2, 1] } },
-        { name: "B" },
-      ] },
-    });
-    expect(withDefaultArrays(result, defaults)).toEqual(result);
-    expect(custom.flags).toEqual([false, null, 2, null]);
-    expect(defaults.flags).toEqual([1, "1", false, 1]);
-  });
-
-  it("replaces named items in place with the last custom object and appends new names", () => {
-    const defaults = { engine: { env: [
-      { name: "MODE", valueFrom: { field: "default" } }, { name: "KEEP", value: "old" },
-      { key: "other" }, "MODE",
-    ] } };
-    const custom = { engine: { env: [
-      { name: "ADD", value: "first" }, { name: "MODE", value: "new" },
-      { name: "ADD", value: "last" }, { name: "mode", value: "lowercase" }, { key: "other" },
-    ] } };
-    const result = withDefaultArrays(custom, defaults);
-    expect(result).toEqual({ engine: { env: [
-      { name: "MODE", value: "new" }, { name: "KEEP", value: "old" },
-      { key: "other" }, "MODE", { name: "ADD", value: "last" }, { name: "mode", value: "lowercase" },
-    ] } });
-    expect(withDefaultArrays(result, defaults)).toEqual(result);
-    expect(defaults.engine.env[0]).toHaveProperty("valueFrom");
-    expect(custom.engine.env[0]).toEqual({ name: "ADD", value: "first" });
-  });
-
-  it("limits merging to paths with arrays on both sides, preserving Helm deletion and replacement elsewhere", () => {
-    const defaults = { keep: ["a"], empty: [], drop: ["old"], scalar: ["x"], other: "old", untouched: ["base"] };
-    const custom = { keep: [], empty: [1, 1], drop: null, scalar: 1, other: [1, 1], added: ["a", "a"] };
-    expect(withDefaultArrays(custom, defaults)).toEqual({ ...custom, keep: ["a"], empty: [1] });
-    expect(withDefaultArrays(custom)).toEqual(custom);
-    expect(mergeValues(defaults, custom).keep).toEqual([]);
-  });
+it("replaces lists as written, including empty lists and repeated names", () => {
+  const defaults = { engine: { args: ["base"], env: [{ name: "KEEP" }], enabled: true } };
+  const custom = { engine: { args: [], env: [{ name: "A", value: 1 }, { name: "A", value: 2 }] } };
+  const expected = { engine: { ...custom.engine, enabled: true } };
+  expect(mergeValues(defaults, custom)).toEqual(expected);
+  expect(parseValues(computedYaml(JSON.stringify(defaults), JSON.stringify(custom)))).toEqual(expected);
 });

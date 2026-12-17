@@ -339,11 +339,7 @@ export interface MemberConfigDraft {
   groupId: string;
   selection: InferenceMemberConfigSelection;
   planRequest?: Record<string, unknown>;
-  editorState?: {
-    form: Record<string, unknown>;
-    recovery: Record<string, unknown>;
-    yamlArrays?: Record<string, unknown>;
-  };
+  editorState?: { form: Record<string, unknown>; recovery: Record<string, unknown> };
   defaultCeiling?: boolean;
   applyWith?: InferenceApplyWith;
   error?: string;

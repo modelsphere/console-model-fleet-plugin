@@ -765,7 +765,7 @@ it("keeps replica changes visible in custom YAML after returning to step two", a
   expect(field("自定义配置")?.value).toContain("replicaCount: 2");
 });
 
-it("uses the same default-first arrays in the YAML preview and Swiss request, keeping the draft sparse", async () => {
+it("replaces default arrays verbatim in the YAML preview and Swiss request", async () => {
   const defaults = [
     "engine:", "  flags: [--base, --shared, --base]",
     "  env:", "    - name: MODE", "      value: old-mode", "    - name: KEEP", "      value: keep-mode",
@@ -787,28 +787,28 @@ it("uses the same default-first arrays in the YAML preview and Swiss request, ke
   await input("自定义配置", text);
   const preview = () => container.querySelector('section[aria-label="最终配置"]')?.textContent ?? "";
   await ready(() => expect(preview()).toContain("--mine"));
-  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--base", "--shared", "--mine"]);
-  expect(preview().match(/inherited|custom/g)).toEqual(["inherited", "custom"]);
-  expect(preview().match(/(?:old|new|keep|add)-mode/g)).toEqual(["new-mode", "keep-mode", "add-mode"]);
+  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--shared", "--mine", "--mine"]);
+  expect(preview().match(/inherited|custom/g)).toEqual(["custom", "inherited"]);
+  expect(preview().match(/(?:old|new|keep|add)-mode/g)).toEqual(["new-mode", "add-mode"]);
   expect(preview()).toContain("from-site");
   expect(field("自定义配置")?.value).toBe(text);
   await click("编辑 YAML");
   await click("编辑 YAML");
   expect(field("自定义配置")?.value).not.toContain("--base");
   expect(field("自定义配置")?.value).not.toContain("keep-mode");
-  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--base", "--shared", "--mine"]);
+  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--shared", "--mine", "--mine"]);
   await click("编辑 YAML");
   await review();
   const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
   const manual = parseValues(String(request?.editsYAML));
   expect(manual.engine).toEqual({
-    flags: ["--base", "--shared", "--mine"],
-    env: [{ name: "MODE", value: "new-mode" }, { name: "KEEP", value: "keep-mode" }, { name: "ADD", value: "add-mode" }],
+    flags: ["--shared", "--mine", "--mine"],
+    env: [{ name: "MODE", value: "new-mode" }, { name: "ADD", value: "add-mode" }],
   });
   expect(manual).not.toHaveProperty("untouched");
   expect(manual).not.toHaveProperty("tolerations");
   expect(request?.overrides).toMatchObject({ tolerations: [
-    { key: "inherited", operator: "Exists" }, { key: "custom", operator: "Exists" },
+    { key: "custom", operator: "Exists" }, { key: "inherited", operator: "Exists" },
   ] });
 });
 
@@ -856,18 +856,18 @@ it("locates YAML on single click and copies the clicked pane's branch on double 
     singleClick(editor);
     expect(scrolls()).toEqual([60, 7, 60]); // engine.port, not sidecar.port
     singleClick(left.children[9].lastElementChild!); // env[name=B].value
-    expect(scrolls()).toEqual([60, 100, 180]);
+    expect(scrolls()).toEqual([60, 100, 140]);
     expect(editor.selectionStart).toBe(text.indexOf("port"));
     singleClick(right.children[4].lastElementChild!); // onlyHere is absent from the draft
-    expect(scrolls()).toEqual([80, 100, 180]);
+    expect(scrolls()).toEqual([80, 100, 140]);
     const extra = [...right.children].find(row => row.textContent?.includes("extra: true"));
     singleClick(extra!.lastElementChild!); // extra is absent from defaults
-    expect(scrolls()).toEqual([80, 120, 180]);
+    expect(scrolls()).toEqual([80, 120, 140]);
     expect(clipboard).not.toHaveBeenCalled();
 
     await doubleClick(left.children[3].lastElementChild!);
     await doubleClick(editor);
-    await doubleClick(right.children[9].lastElementChild!);
+    await doubleClick(right.children[7].lastElementChild!);
     editor.setSelectionRange(2, 2);
     await doubleClick(editor); // comment
     expect(clipboard.mock.calls.map(([yaml]) => parseValues(yaml))).toEqual([
@@ -876,31 +876,26 @@ it("locates YAML on single click and copies the clicked pane's branch on double 
       { env: [{ name: "B", value: "changed" }] },
     ]);
     expect(container.textContent).toContain("已复制字段值和父级结构");
-    expect(scrolls()).toEqual([80, 120, 180]);
+    expect(scrolls()).toEqual([80, 120, 140]);
     expect(editor.value).toBe(text);
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("waits for missing array defaults, then revalidates the same custom draft after retry", async () => {
-  let attempts = 0;
-  const test = harness(false, base => async (path, init) => {
-    if (!path.includes("/v2/compose?")) return base(path, init);
-    if (++attempts === 1) return Response.json({ error: "chart unavailable" }, { status: 502 });
-    return Response.json({ helmValues: { defaults: "extraArgs: [--base]", overrides: "" } });
-  });
+it("accepts custom arrays even when chart defaults are unavailable", async () => {
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ error: "chart unavailable" }, { status: 502 })
+    : base(path, init));
   await mount(test);
   await configure();
   await click("编辑 YAML");
   await ready(() => expect(container.textContent).toContain("chart unavailable"));
   await input("自定义配置", "extraArgs: [--mine, --mine]");
-  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(true));
-  await click("加载 chart values");
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
   await review();
   const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
-  expect(parseValues(String(request?.editsYAML)).extraArgs).toEqual(["--base", "--mine"]);
+  expect(parseValues(String(request?.editsYAML)).extraArgs).toEqual(["--mine", "--mine"]);
 });
 
 it("does not append default peers to a form-generated list when editing another YAML key", async () => {

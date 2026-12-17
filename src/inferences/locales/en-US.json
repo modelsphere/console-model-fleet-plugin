@@ -833,8 +833,6 @@
       "length": "At most 53 characters"
     },
     "overrides": {
-      "arrayHint": "Custom objects replace array items with the same name in place. The last entry for each name wins. Other items are deduplicated by content. New items are appended. Manual overrides persist across upgrades.",
-      "arrayLoadError": "Reload the defaults in Edit YAML to merge custom arrays.",
       "editYaml": "Edit YAML",
       "advanced": "Advanced editing",
       "warning": "Overrides take precedence over form, recipe and site values across upgrades. Lists are replaced in full.",
