@@ -1,7 +1,6 @@
 import type { MemberConfigDraft, InferenceMemberConfigAdapter } from "./memberConfigTypes";
 import { DraftMemberConfigEditor } from "./inferences/components/MemberConfigEditor";
 import { stringify } from "yaml";
-import { syncCommonMemberConfig } from "./memberConfig";
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import {
   Alert, AlertDescription, Badge, Button, CodeBlock, ConfirmDialog, Empty, EmptyHeader, EmptyTitle,
@@ -432,9 +431,6 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   onSelection: (id: string, selection: {recipeId?: string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
   const active = rows.find(({group}) => group.id === focused) ?? rows[0];
-  const [syncRevision, setSyncRevision] = useState(0);
-  const [synced, setSynced] = useState(false);
-  const [syncError, setSyncError] = useState("");
   const [showAllDownloads, setShowAllDownloads] = useState(false);
   const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
   const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
@@ -550,45 +546,21 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
       );
     };
   };
-  const toolbarActions = rows.length > 1 && <div className="fleet-member-sync"><Button type="button" size="sm" variant="outline" disabled={!drafts[active?.group.id]?.hasCommonChanges || rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error)} onClick={() => {
-        if (!active) return;
-        setSynced(false);
-        setSyncError("");
-        const source = drafts[active.group.id];
-        let updates: { groupId: string; draft: MemberConfigDraft }[];
-        try {
-          updates = rows.filter(({group}) => group.id !== active.group.id).map(({group}) => ({
-            groupId: group.id,
-            draft: syncCommonMemberConfig(source, drafts[group.id]),
-          }));
-        } catch (error) {
-          setSyncError(errorMessage(error));
-          return;
-        }
-        for (const update of updates) {
-          onDraft(update.groupId, update.draft);
-          onValidity(update.groupId, false);
-        }
-        setSyncRevision((revision) => revision + 1);
-        setSynced(true);
-      }}>同步通用配置</Button>{rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error) && <span>请等待所有成员加载完成，并修正配置错误后同步</span>}</div>;
   return <div className="fleet-parameter-panel">
     <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3><p>共 {rows.length} 组显卡 · 点击切换右侧配置对象</p></header>{rows.map(({group,recipe,selection,range,defaultCeiling}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
       <span className="fleet-member-card-row"><strong title={group.product}>{group.product}</strong><span className="fleet-member-card-count">{countRange(selection.minCards,selection.maxCards,defaultCeiling)} 卡 · {countRange(range.minReplicas,range.maxReplicas,defaultCeiling)} 实例</span></span>
       <span className="fleet-member-card-row"><span className="fleet-member-card-recipe" title={recipe.id}>{recipe.id}</span><span className="fleet-member-card-badges">{recipeInfo(model, recipe).optimized && <Badge variant="info">调优</Badge>}{recipeInfo(model, recipe).isDefault && <Badge variant="outline">默认</Badge>}{!!drafts[group.id]?.changedCount && <Badge variant="info">已改 {drafts[group.id].changedCount} 项</Badge>}</span></span>
     </button>)}</aside>
     <div className="fleet-member-editor">
-      {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
-      {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} clusterNodes={clusterNodes} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} clusterNodes={clusterNodes} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
 }
 
-function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, downloadedModels, clusterNodes, toolbarActions, localPathHelper, onDraft, onValidity, onSelection}: {
-  api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[]; toolbarActions?: ReactNode;
+function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, downloadedModels, clusterNodes, localPathHelper, onDraft, onValidity, onSelection}: {
+  api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[];
   localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   onDraft: (id: string,draft:MemberConfigDraft) => void; onValidity: (id:string,valid:boolean) => void; onSelection: (id:string,selection:{recipeId?:string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
@@ -655,7 +627,7 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
       return `${resolved.labelPrefix}/${resolved.modelKey}`;
     };
   }, [prefill?.localPath, prefill?.modelKey, prefill?.labelPrefix, downloadedModels, model, compatibleNodeNames, clusterNodes, active.group, active.recipe, currentSelection]);
-  return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={effectivePrefill} resolveModelLabel={resolveModelLabel} toolbarActions={toolbarActions} localPathHelper={localPathHelper}
+  return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={effectivePrefill} resolveModelLabel={resolveModelLabel} localPathHelper={localPathHelper}
     onDraftChange={(next) => onDraft(active.group.id,next)} onValidityChange={(valid) => onValidity(active.group.id,valid)} onSelectionChange={(selection) => onSelection(active.group.id,selection)}/>;
 }
 

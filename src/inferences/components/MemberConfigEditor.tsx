@@ -1,7 +1,7 @@
 import { Cpu } from "lucide-react";
 import { RecipeReplicaSetting } from "./RecipeReplicaSetting";
 import { clearReplicaBounds, countRange, replicaBounds, replicaSpec, usesDefaultCeiling } from "../../replicaBounds";
-import { COMMON_MEMBER_FORM_FIELDS, validateMemberCapabilities } from "../../memberConfig";
+import { validateMemberCapabilities } from "../../memberConfig";
 import { DEFAULT_MODEL_LABEL_PREFIX, normalizeModelPath, withModelLabelNodeAffinity } from "../../modelStore";
 import { MemberRuntimeDiagram } from "../../MemberRuntimeDiagram";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -203,7 +203,7 @@ export function DraftMemberConfigEditor(props: DraftMemberConfigEditorProps) {
       return labelKey;
     };
   }, [props.resolveModelLabel, props.prefill?.modelKey, props.prefill?.labelPrefix, props.prefill?.localPath]);
-  return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} toolbarActions={props.toolbarActions} localPathHelper={props.localPathHelper} resolveModelLabel={resolveModelLabel} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
+  return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} localPathHelper={props.localPathHelper} resolveModelLabel={resolveModelLabel} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
 }
 
 export function MemberConfigEditor(props: InferenceMemberConfigEditorProps) {
@@ -261,7 +261,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     structuredClone(props.initialSelection),
   );
   // The rail tracks the edited card counts. Keep the original selection as
-  // the YAML comparison baseline across remounts and common-setting syncs.
+  // the YAML comparison baseline across remounts.
   const [initialCards] = useState(() => props.draft?.initialCards ?? {
     minCards: props.initialSelection.minCards, maxCards: props.initialSelection.maxCards,
   });
@@ -841,10 +841,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     } catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
     const autoModelLabelKey = props.resolveModelLabel?.(form.localPath || "")?.trim() || undefined;
     const currentSelection = { ...selection, recipeVersion: selection.recipeVersion || variant.version, minCards: budgetState.counts?.minCards ?? selection.minCards, maxCards: budgetState.counts?.maxCards ?? selection.maxCards };
-    const commonYaml = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway", "localKVOffload", "storageKVOffload"];
-    const originalEdits = readYaml(initialForm.current?.edits || "").values || {};
-    const hasCommonChanges = COMMON_MEMBER_FORM_FIELDS.some((key) => JSON.stringify(form[key]) !== JSON.stringify(initialForm.current?.[key])) || commonYaml.some((key) => JSON.stringify(parsed.values?.[key]) !== JSON.stringify(originalEdits[key])) || JSON.stringify(recovery) !== JSON.stringify(recoverySettings(mergeValues(variant.values, context.profile?.extra)));
-    const snapshot: MemberConfigDraft = { initialCards, capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", autoModelLabelKey, changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
+    const snapshot: MemberConfigDraft = { initialCards, capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown> }, defaultCeiling, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", autoModelLabelKey, changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
     draftCallbacks.current.change?.(snapshot);
     draftCallbacks.current.validity?.(!failure);
     draftCallbacks.current.selection?.(currentSelection);
@@ -995,7 +992,6 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       </nav>}
         {props.inline && (
           <div className="flex shrink-0 items-center gap-2">
-            {!yamlMode && props.toolbarActions}
             {yamlMode && (
               <Button type="button" size="sm" variant="ghost" onClick={toggleFullscreen} aria-pressed={fullscreen}>
                 {t(fullscreen ? "wizard.yaml.exitFullscreen" : "wizard.yaml.fullscreen")}

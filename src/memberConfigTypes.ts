@@ -308,7 +308,6 @@ export interface InferenceMemberConfigSaveResult {
 
 export interface InferenceMemberConfigEditorProps {
   workspaceHeader?: ReactNode;
-  toolbarActions?: ReactNode;
   localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   resolveModelLabel?: (localPath: string) => string | undefined;
   inline?: boolean;
@@ -345,7 +344,6 @@ export interface MemberConfigDraft {
   applyWith?: InferenceApplyWith;
   error?: string;
   changedCount: number;
-  hasCommonChanges?: boolean;
   initialLocalPath?: string;
   initialCards?: { minCards: number; maxCards: number };
   autoModelLabelKey?: string;
@@ -361,7 +359,6 @@ export interface MemberConfigDraft {
 
 export interface DraftMemberConfigEditorProps {
   workspaceHeader?: ReactNode;
-  toolbarActions?: ReactNode;
   localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   resolveModelLabel?: (localPath: string) => string | undefined;
   groupId: string;

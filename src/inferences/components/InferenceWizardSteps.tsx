@@ -1,6 +1,5 @@
 import type { MemberReplicaBudget, memberCardCounts } from "../member-config";
 import { countRange, replicaBounds } from "../../replicaBounds";
-import { CopyButton } from "@modelsphere/plugin-sdk";
 import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   Alert,
@@ -9,6 +8,7 @@ import {
   Button,
   Checkbox,
   CodeBlock,
+  CodeToolbar,
   FieldInput,
   FieldSelect,
   FilterSelect,
@@ -1596,16 +1596,14 @@ export function WizardYamlWorkspace({
               <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
               <Badge variant={editing ? "info" : "outline"}>{t(editing ? "wizard.yaml.editable" : "deploy.overrides.readOnly")}</Badge>
             </div>
-            <div className="flex items-center gap-2">
-              {!editing && (
-                <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
-                  {t("deploy.overrides.editYaml")}
-                </Button>
-              )}
-              <CopyButton text={draft} label="复制自定义配置" />
-            </div>
+            {!editing && (
+              <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
+                {t("deploy.overrides.editYaml")}
+              </Button>
+            )}
           </div>
-          <div className="flex min-h-0 flex-1 p-2">
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <CodeToolbar value={draft} className="absolute top-1.5 right-1.5 z-10" />
             <YamlTextarea
               ref={editorRef}
               lineNumbers
@@ -1613,7 +1611,7 @@ export function WizardYamlWorkspace({
               invalid={Boolean(parsed.error)}
               value={draft}
               onChange={editing ? onDraftChange : undefined}
-              className="min-h-0 flex-1"
+              className="min-h-0 flex-1 rounded-none border-0"
             />
           </div>
         </section>

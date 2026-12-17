@@ -243,6 +243,21 @@
       height: clamp(16rem, 52vh, 40rem);
     }
 
+    /* Share the header row so wrapped controls move all three editors together. */
+    @supports (grid-template-rows: subgrid) {
+      .ms-wizard-yaml-grid {
+        grid-template-rows: auto minmax(0, 1fr);
+        row-gap: 0;
+      }
+
+      .ms-wizard-yaml-grid > .ms-wizard-yaml-pane {
+        display: grid;
+        grid-row: span 2;
+        grid-template-rows: subgrid;
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
     /* In step two, fill the space left below the toolbar and search box.
        Long YAML must never determine the height of the fieldset or grid. */
     .ms-wizard-yaml-body {
@@ -284,14 +299,18 @@
     border-color: color-mix(in oklab, var(--primary) 50%, var(--border));
   }
 
+  .ms-wizard-yaml-pane:has(textarea[aria-invalid="true"]) {
+    border-color: var(--destructive);
+  }
+
   .ms-wizard-yaml-head {
     display: flex;
-    min-height: 2rem;
+    min-height: 3rem;
     flex-shrink: 0;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.625rem 0.75rem;
+    padding: 0.5rem 0.75rem;
     border-bottom: 1px solid var(--border);
     background: var(--muted);
   }

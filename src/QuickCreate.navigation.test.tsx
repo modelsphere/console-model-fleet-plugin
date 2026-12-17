@@ -381,7 +381,7 @@ it("clears stale node and localPath prefill when switching to another model in s
 it.each([
   ["A100", "H800", "每引擎主机缓存预算", "32GB", "主机内存缓存预算（GB）", "96"],
   ["H800", "A100", "主机内存缓存预算（GB）", "32", "每引擎主机缓存预算", "96GB"],
-])("syncs host KV mode from %s to %s while preserving the target recipe, GPU allocation and engine budget", async (source, target, sourceBudget, sourceValue, targetBudget, targetValue) => {
+])("keeps %s and %s host KV budgets and GPU allocations independent when switching members", async (source, target, sourceBudget, sourceValue, targetBudget, targetValue) => {
   const test = harness();
   await mount(test);
   await ready(() => expect(container.querySelector('[aria-label="选择 H800"]')).not.toBeNull());
@@ -398,14 +398,14 @@ it.each([
   const sourceHost = [...container.querySelectorAll("button")].find(element => !element.closest("[hidden]") && element.textContent?.startsWith("本机内存"))!;
   await act(() => sourceHost.click());
   await input(sourceBudget, sourceValue);
-  await ready(() => expect(button("同步通用配置").disabled).toBe(false));
-  await click("同步通用配置");
+  expect(container.textContent).not.toContain("同步通用配置");
   await click(`配置 ${target}`);
-  await ready(() => expect(usage()).toContain(target === "H800" ? "4 卡" : "2 卡"));
-  await click("KV 缓存加速");
+  expect(button("KV 缓存加速").getAttribute("aria-current")).toBe("step");
   await ready(() => expect(field(targetBudget)?.value).toBe(targetValue));
   const targetHost = [...container.querySelectorAll("button")].find(element => !element.closest("[hidden]") && element.textContent?.startsWith("本机内存"))!;
   expect(targetHost.getAttribute("aria-pressed")).toBe("true");
+  await click("基础配置");
+  await ready(() => expect(usage()).toContain(target === "H800" ? "4 卡" : "2 卡"));
   await review();
   await click("创建模型服务");
   await ready(() => {
@@ -531,7 +531,7 @@ it("opens each runtime topology box's corresponding real configuration tab", asy
   }
 });
 
-it("rejects unsupported shared KV sync without changing either member or reporting success", async () => {
+it("keeps member YAML edits separate without showing common configuration sync actions", async () => {
   const test = harness();
   await mount(test);
   await ready(() => expect(container.querySelector('[aria-label="选择 H800"]')).not.toBeNull());
@@ -547,10 +547,8 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   const sourceYaml = field("自定义配置")!.value + "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
   await input("自定义配置", sourceYaml);
   await click("编辑 YAML");
-  await ready(() => expect(button("同步通用配置").disabled).toBe(false));
-  await click("同步通用配置");
-  expect(container.textContent).toContain("不支持共享 KV");
-  expect(container.textContent).not.toContain("已将非硬件绑定通用配置同步");
+  expect(container.textContent).not.toContain("同步通用配置");
+  expect(container.textContent).not.toContain("修正配置错误后同步");
   await click("编辑 YAML");
   expect(field("自定义配置")?.value).toBe(sourceYaml);
   await click("配置 A100");
@@ -1086,6 +1084,30 @@ it("replaces default arrays verbatim in the YAML preview and Swiss request", asy
   expect(request?.overrides).toMatchObject({ tolerations: [
     { key: "custom", operator: "Exists" }, { key: "inherited", operator: "Exists" },
   ] });
+});
+
+it("uses the same copy icon in each YAML pane and copies the current draft without line numbers", async () => {
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults: "replicaCount: 1\n", overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const draft = "# custom\nreplicaCount: 2\n\nextra: true\n";
+  await input("自定义配置", draft);
+  const workspace = container.querySelector(".ms-wizard-yaml-workspace")!;
+  expect(workspace.textContent).not.toContain("复制自定义配置");
+  const icons = workspace.querySelectorAll<HTMLButtonElement>('section [role="toolbar"] button');
+  expect(icons).toHaveLength(3);
+  for (const icon of icons) {
+    expect(icon.querySelector("svg")).not.toBeNull();
+    expect(icon.getAttribute("aria-label")).toBe(icons[0].getAttribute("aria-label"));
+    expect(icon.closest(".ms-wizard-yaml-head")).toBeNull();
+  }
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  await act(async () => icons[1].click());
+  expect(clipboard).toHaveBeenCalledExactlyOnceWith(draft);
+  expect(field("自定义配置")?.value).toBe(draft);
 });
 
 it("hides comments independently in the two read-only YAML panes and uses visible lines for navigation and copy", async () => {
