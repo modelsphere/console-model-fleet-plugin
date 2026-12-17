@@ -1,3 +1,5 @@
+import { mergeValues as mergeOverrides, parseValues } from "./inferences/override-yaml";
+import { extraSpec, record, replicaBounds, replicaSpec } from "./replicaBounds";
 import type { InferenceMemberConfigContext, InferenceModelResponse } from "./memberConfigTypes";
 import { isPdRecipe, recipeInfo, recipeUnitCards, recipeUnitNodes, resourceRange } from "./creation";
 import { withModelLabelNodeAffinity } from "./modelStore";
@@ -878,15 +880,35 @@ export function validateMemberPlan(
   if (!isRecord(values.modelRoute) || values.modelRoute.enabled !== true) {
     throw new Error(`${request.release} 的部署计划未启用 ModelRoute。`);
   }
-  const scaler = isRecord(values.scaler) ? values.scaler : undefined;
-  const isPdPlan = isRecord(values.pd) && values.pd.enabled === true;
+  // The editor projects counts from the returned plan. Check explicit inputs
+  // independently so a missing SLO cap cannot validate against itself.
+  const requested = request.editsYAML
+    ? mergeOverrides(request.overrides ?? {}, parseValues(request.editsYAML))
+    : request.overrides ?? {};
+  const requestedMode = record(requested.scaler).enabled;
+  const scaling = record(values.scaler).enabled;
+  const activeSLO = record(values.sloRequirement).enabled === true;
+  const expectedSpec = extraSpec(requested);
+  const actualSpec = extraSpec(values);
+  const boundsMatch = ["minimumDeployment", "maximumDeployment"].every(key => {
+    const expected = record(expectedSpec[key]);
+    const actual = record(actualSpec[key]);
+    if (expected.type !== "replica") return true;
+    return (scaling !== true || activeSLO) && actual.type === expected.type && actual.value === expected.value;
+  });
   const fixed = member.minReplicas === member.maxReplicas;
-  const matches = isPdPlan
-    ? fixed && scaler?.enabled === false
-    : fixed
-      ? scaler?.enabled === false && (isRecord(values.lws) && values.lws.enabled === true ? values.lws.replicas : values.replicaCount) === member.minReplicas
-      : scaler?.enabled === true && scaler.minReplicas === member.minReplicas && scaler.maxReplicas === member.maxReplicas;
-  if (!matches) throw new Error(`${request.release} 的部署计划与所选推理实例数范围不一致。`);
+  const lws = record(values.lws).enabled === true;
+  const requestedCount = lws ? record(requested.lws).replicas : requested.replicaCount;
+  const count = lws ? record(values.lws).replicas : values.replicaCount;
+  const bounds = replicaBounds(values);
+  const matches = record(values.pd).enabled === true
+    ? fixed && scaling === false
+    : scaling === true
+      ? (record(requested.sloRequirement).enabled !== true || activeSLO) &&
+        (bounds.min ?? 1) === member.minReplicas && (bounds.max ?? member.minReplicas) === member.maxReplicas
+      : fixed && scaling === false && count === member.minReplicas && (requestedCount == null || requestedCount === count);
+  if (!matches || !boundsMatch || (requestedMode != null && requestedMode !== scaling))
+    throw new Error(`${request.release} 的部署计划与所选推理实例数范围不一致。`);
 }
 
 export function normalizedRoute(route: string) {
@@ -1236,7 +1258,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       let overrides: Record<string, unknown> = {
         model: { name: input.modelName },
         modelRoute: { enabled: true, ...routeOverrides },
-        scaler: fixed ? { enabled: false } : { enabled: true, minReplicas: range.minReplicas, maxReplicas: range.maxReplicas },
+        scaler: { enabled: !fixed },
+        ...(!fixed && { sloRequirement: { enabled: true, extraSpec: replicaSpec(range.minReplicas, range.maxReplicas) } }),
         ...(fixed && !pdRecipe && { replicaCount: range.minReplicas }),
         ...(input.nodeSelector && Object.keys(input.nodeSelector).length > 0 && { nodeSelector: input.nodeSelector }),
       };

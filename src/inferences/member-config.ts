@@ -1,3 +1,4 @@
+import { clearReplicaBounds, replicaBounds } from "../replicaBounds";
 import type {
   InferenceMemberConfigEditorProps,
   InferenceMemberGpuGroup,
@@ -403,33 +404,18 @@ export function memberCardCounts(
   values: Record<string, unknown>,
   variant: Variant,
   group: InferenceMemberGpuGroup,
+  budget = memberReplicaBudget(values, variant),
 ) {
-  const budget = memberReplicaBudget(values, variant);
   const scaling = getValuePath(values, "scaler.enabled") === true;
   if (scaling && getValuePath(values, "pd.enabled") === true)
     throw new Error("PD 配方使用固定拓扑，不能启用自动扩缩容。");
   if (scaling && budget.lws)
     throw new Error("多节点配方使用固定拓扑，不能启用自动扩缩容。");
-  const minReplicas = Number(
-    getValuePath(
-      values,
-      scaling
-        ? "scaler.minReplicas"
-        : budget.lws
-          ? "lws.replicas"
-          : "replicaCount",
-    ) ?? 1,
-  );
-  const maxReplicas = Number(
-    getValuePath(
-      values,
-      scaling
-        ? "scaler.maxReplicas"
-        : budget.lws
-          ? "lws.replicas"
-          : "replicaCount",
-    ) ?? minReplicas,
-  );
+  const bounds = replicaBounds(values);
+  const fixed = getValuePath(values, budget.lws ? "lws.replicas" : "replicaCount");
+  const minReplicas = Number((scaling ? bounds.min : fixed) ?? 1);
+  // With no explicit ceiling, budget the floor without writing a ceiling.
+  const maxReplicas = Number((scaling ? bounds.max : fixed) ?? minReplicas);
   if (
     !Number.isInteger(minReplicas) ||
     !Number.isInteger(maxReplicas) ||
@@ -494,11 +480,10 @@ export function memberFormForCards(
     throw new Error("多节点配方使用固定拓扑，最小卡数与最大卡数必须相同。");
   const edits = parseValues(form.edits || "");
   const replicas = minCards / budget.cardsPerReplica;
+  clearReplicaBounds(edits);
   const scaler = edits.scaler as Record<string, unknown> | undefined;
   if (scaler) {
     delete scaler.enabled;
-    delete scaler.minReplicas;
-    delete scaler.maxReplicas;
   }
   delete edits.replicaCount;
   if (budget.lws)
@@ -511,7 +496,7 @@ export function memberFormForCards(
     edits: valuesYaml(edits),
     scaler: minCards !== maxCards,
     scalerMin: String(replicas),
-    scalerMax: String(maxCards / budget.cardsPerReplica),
+    scalerMax: minCards === maxCards ? "" : String(maxCards / budget.cardsPerReplica),
     replicaCount: String(replicas),
   };
 }

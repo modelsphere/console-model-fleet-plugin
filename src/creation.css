@@ -701,3 +701,52 @@
   color: var(--destructive);
   font-weight: 600;
 }
+
+/* Keep recipe and scale controls together before wrapping the derived GPU total. */
+.fleet-member-basics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+.fleet-member-basics > * { min-width: 0; }
+.fleet-member-basics > :first-child { flex: 1 1 11rem; }
+.fleet-member-basics > :nth-child(2) { flex: 1.45 1 17rem; }
+.fleet-member-basics > [role="group"] { padding-bottom: 0; }
+.fleet-member-usage {
+  flex: 1.25 1 16rem;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 3.5rem;
+  padding: 8px 14px;
+  border-radius: var(--radius-lg, 8px);
+  background: var(--muted);
+}
+.fleet-member-usage-caption { line-height: 18px; }
+.fleet-member-usage-caption > span + span {
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  line-height: 12px;
+}
+.fleet-replica-field { position: relative; width: 100%; min-width: 0; }
+.fleet-replica-switch {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  display: flex;
+  gap: 8px;
+  height: 16px;
+  align-items: center;
+}
+.fleet-replica-values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0fr);
+  align-items: center;
+  height: 100%;
+  padding: 1.5rem 0.75rem 0.375rem;
+}
+.fleet-replica-values[data-scaling="true"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (prefers-reduced-motion: no-preference) {
+  .fleet-replica-values { transition: grid-template-columns 200ms ease-in-out; }
+}

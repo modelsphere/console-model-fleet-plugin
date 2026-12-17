@@ -84,14 +84,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mountSheet() {
+async function mountSheet(upgrade = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter>
           <ModuleProvider module={testModule}>
-            <DeploySheet target={{ kind: "deploy", model: "Qwen3-8B", catalog: "default" }} onClose={() => {}} />
+            <DeploySheet target={upgrade ? { kind: "upgrade", namespace: samplePlan.release.namespace, release: samplePlan.release.name } : { kind: "deploy", model: "Qwen3-8B", catalog: "default" }} onClose={() => {}} />
           </ModuleProvider>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -139,4 +139,27 @@ describe("DeploySheet max_body_size", () => {
     await vi.waitFor(() => expect(planSpy).toHaveBeenCalledTimes(1));
     expect((planSpy.mock.calls[0][0].overrides?.modelRoute as { nginx?: { values?: Record<string, string> } })?.nginx?.values?.max_body_size).toBe("64m");
   }, 15_000);
+});
+
+it.each([
+  [true, 4, "proposed", false],
+  [false, 0, "proposed", false],
+  [true, 3, "wrong-plan", false],
+  [true, 3, "proposed", true],
+] as const)("gates upgrades on the opening revision and proposed plan (exists=%s, revision=%s, hash=%s)", async (exists, revision, planHash, accepted) => {
+  vi.spyOn(api, "releasePlan").mockResolvedValue(samplePlan);
+  vi.spyOn(api, "status").mockResolvedValue({ exists: true, revision: 3, backend: "helm" } as never);
+  vi.spyOn(api, "objects").mockResolvedValue({ objects: [] } as never);
+  vi.spyOn(deployApi, "plan").mockResolvedValue({ ...samplePlan, hash: "proposed" });
+  const diff = vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash, changed: true, output: "", revision, exists });
+  await mountSheet(true);
+  await act(async () => findButton([en.deploy.review.compose, zh.deploy.review.compose]).click());
+  await vi.waitFor(async () => {
+    await act(async () => { await Promise.resolve(); });
+    expect(diff).toHaveBeenCalled();
+    const action = [...document.querySelectorAll("button")].find(button =>
+      [en.deploy.review.apply, zh.deploy.review.apply].includes(button.textContent!.trim()));
+    expect(action?.disabled).toBe(!accepted);
+    expect([en.slo.stale, zh.slo.stale].some(msg => document.body.textContent?.includes(msg))).toBe(!accepted);
+  });
 });

@@ -914,8 +914,7 @@ export interface LLMScalerStatus {
   conditions?: Condition[];
 }
 
-// inference.modelsphere.dev LLMSLORequirement, as applied. The SLO card edits
-// it through slo-api; this is the object itself.
+// inference.modelsphere.dev LLMSLORequirement, as applied.
 export interface SLORange {
   contextLengthRangeLow: number;
   contextLengthRangeHigh?: number;
@@ -1120,10 +1119,6 @@ export const deployApi = {
     del<UninstallResult>(`/api/releases/${encodeURIComponent(ns)}/${encodeURIComponent(release)}`),
   slo: (ns: string, release: string) =>
     get<SLOConfig>(`/api/releases/${encodeURIComponent(ns)}/${encodeURIComponent(release)}/slo`),
-  saveSLO: (ns: string, release: string, body: SLOEdit) =>
-    put<SLOConfig>(`/api/releases/${encodeURIComponent(ns)}/${encodeURIComponent(release)}/slo`, body),
-  resetSLO: (ns: string, release: string) =>
-    del<SLOConfig>(`/api/releases/${encodeURIComponent(ns)}/${encodeURIComponent(release)}/slo`),
 };
 
 // One coverage row. TTFT thresholds are seconds; OTPS thresholds are tok/s.

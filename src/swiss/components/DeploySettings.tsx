@@ -1,3 +1,4 @@
+import { clearReplicaBounds, record, replicaBounds, replicaSpec } from "../../replicaBounds";
 import { useState } from "react";
 import { ChevronDown, Plus, RefreshCw, RotateCcw, TriangleAlert, X } from "lucide-react";
 import type { ApplyFlags, ClusterInfo, GPUSpec, Input as CatalogInput, Node, Plan, PlanRequest, Preset, ProfileResponse, SiteInput, Variant } from "@swiss/lib/api";
@@ -6,7 +7,7 @@ import { cacheFieldError, type CacheCard, type CacheDefaults } from "@swiss/lib/
 import { pickableProducts, productChoices, unlistedProducts, type GPUCapacity } from "@swiss/lib/gpu";
 import { CHECK_MS, INPUTS_ANNOTATION, filledSiteAnswers, inputAnnotations, inputError, inputProblem, parseInputRecords, releaseInputState, rememberable, setInputOverrides, type DroppedInput, type InputChoice, type InputRow } from "@swiss/lib/inputs";
 import { useDebounced } from "@swiss/lib/useDebounced";
-import { PRODUCT_KEY, editRule, listLabel, setAffinity, type AffinityRule } from "@swiss/lib/affinity";
+import { gpuProductsOf, editRule, listLabel, setAffinity, type AffinityRule } from "@swiss/lib/affinity";
 import { envBase, withEnv, withPreset } from "@swiss/lib/formLayer";
 import { applyImageEdits, imageEditsFromLayer, imagePatch, imageRows, imageText, joinImage, slotImageChoices, type ImageEdit, type ImageSlot, type SlotImageChoice } from "@swiss/lib/imageSlots";
 import {
@@ -101,7 +102,7 @@ export interface Form {
   // By chart path, as typed. Empty is the row's answer (InputRow).
   inputs: Record<string, string>;
   scaler: boolean;
-  // The LLMScaler's bounds. Empty leaves the chart's own.
+  // Replica targets belong to the SLO. Empty inputs leave them unspecified.
   scalerMin: string;
   scalerMax: string;
   replicaCount: string;
@@ -1199,35 +1200,6 @@ function tolerationValue(t: Toleration): Record<string, unknown> | undefined {
   return out;
 }
 
-// The products sit in a required nodeAffinity term under a vendor-specific
-// label key, so match the key by suffix rather than guessing the vendor.
-function gpuProductsOf(o: Record<string, unknown>): string[] {
-  const dig = (v: unknown, k: string): unknown =>
-    v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined;
-  const req = dig(
-    dig(o.affinity, "nodeAffinity"),
-    "requiredDuringSchedulingIgnoredDuringExecution",
-  );
-  const terms = dig(req, "nodeSelectorTerms");
-  if (!Array.isArray(terms)) return [];
-  for (const term of terms) {
-    const exprs = dig(term, "matchExpressions");
-    if (!Array.isArray(exprs)) continue;
-    for (const e of exprs) {
-      const key = dig(e, "key");
-      const vals = dig(e, "values");
-      if (
-        typeof key === "string" &&
-        PRODUCT_KEY.test(key) &&
-        Array.isArray(vals)
-      ) {
-        return vals.filter((v): v is string => typeof v === "string");
-      }
-    }
-  }
-  return [];
-}
-
 // Tab fills an empty field with the default it is showing, the way a shell
 // completes: the field is no longer empty afterwards, so the next Tab moves on.
 function accept(
@@ -2257,7 +2229,7 @@ export function planRequest(
     // The values of the preset f picks.
     preset?: Record<string, unknown>;
     // The release's form layer, on an upgrade: read for the release's input
-    // answers and a PD role's GPU label key; nothing in it is carried over.
+    // answers, PD role labels, and SLO fields not exposed on the form.
     formLayer?: Record<string, unknown>;
     values?: Record<string, unknown>;
     siteEnv?: Record<string, unknown>;
@@ -2268,23 +2240,19 @@ export function planRequest(
   const overrides: Record<string, unknown> = {};
   const on = effective(f);
 
-  // replicaCount and the scaler bounds are the same decision, so only the one
-  // that applies is sent: a fixed count under a live scaler is two answers to
-  // one question, and the scaler wins at a time nobody chose.
+  const scaler = { ...record(opts.formLayer?.scaler), enabled: f.scaler };
+  clearReplicaBounds({ scaler });
+  const slo = structuredClone(record(opts.formLayer?.sloRequirement));
+  const min = num(f.scalerMin);
+  const max = num(f.scalerMax);
   if (f.scaler) {
-    const scaler: Record<string, unknown> = { enabled: true };
-    if (num(f.scalerMin) !== undefined) scaler.minReplicas = num(f.scalerMin);
-    if (num(f.scalerMax) !== undefined) scaler.maxReplicas = num(f.scalerMax);
-    overrides.scaler = scaler;
-  } else {
-    overrides.scaler = { enabled: false };
-    if (num(f.replicaCount) !== undefined) overrides.replicaCount = num(f.replicaCount);
-  }
-
-  // Every flag is sent explicitly. Leaving one out would hand the decision to a
-  // chart default, which is the thing this is here to avoid.
+    clearReplicaBounds({ sloRequirement: slo });
+    const bounds = replicaSpec(min, max);
+    if (Object.keys(bounds).length) slo.extraSpec = { ...record(slo.extraSpec), ...bounds };
+  } else if (num(f.replicaCount) !== undefined) overrides.replicaCount = num(f.replicaCount);
+  overrides.scaler = scaler;
   overrides.cart = { enabled: f.cart };
-  overrides.sloRequirement = { enabled: f.slo };
+  overrides.sloRequirement = { ...slo, enabled: f.slo || (f.scaler && (min != null || max != null)) };
   overrides.serviceMonitor = { enabled: f.serviceMonitor };
 
   const route = f.route.trim();
@@ -2451,8 +2419,8 @@ export function formFromPlan(
       ? releaseInputState(variant.inputs ?? [], variant.values, o, plan.additionalAnnotations?.[INPUTS_ANNOTATION]).answers
       : {},
     scaler: bool("scaler.enabled"),
-    scalerMin: str("scaler.minReplicas"),
-    scalerMax: str("scaler.maxReplicas"),
+    scalerMin: String(replicaBounds(o).min ?? ""),
+    scalerMax: String(replicaBounds(o).max ?? ""),
     // The product sits under the vendor's own label key, so find it by suffix
     // rather than guessing which vendor this variant was built for.
     gpuProducts: gpuProductsOf(o),

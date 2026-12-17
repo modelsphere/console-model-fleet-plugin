@@ -395,7 +395,10 @@ test("two GPU groups render versioned plans, install using confirmed hashes and 
   assert.deepEqual(operation.preview.members.map((member) => [member.device, member.version, member.minReplicas, member.maxReplicas]), [
     ["H800", "1.2.0", 1, 2], ["A100", "1.1.0", 1, 1],
   ]);
-  assert.deepEqual(operation.preview.members[0].planRequest.overrides.scaler, { enabled: true, minReplicas: 1, maxReplicas: 2 });
+  assert.deepEqual(operation.preview.members[0].planRequest.overrides.scaler, { enabled: true });
+  assert.deepEqual(operation.preview.members[0].planRequest.overrides.sloRequirement, {
+    enabled: true, extraSpec: { minimumDeployment: { type: "replica", value: 1 }, maximumDeployment: { type: "replica", value: 2 } },
+  });
   assert.equal(operation.preview.members[1].planRequest.overrides.replicaCount, 1);
   const done = await continueOperation(api, operation);
   assert.equal(done.phase, "complete");

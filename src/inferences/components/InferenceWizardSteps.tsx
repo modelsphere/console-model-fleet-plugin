@@ -1,3 +1,5 @@
+import type { MemberReplicaBudget, memberCardCounts } from "../member-config";
+import { countRange, replicaBounds } from "../../replicaBounds";
 import { CopyButton } from "@modelsphere/plugin-sdk";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -1047,6 +1049,7 @@ export function WizardCacheStep({
 }
 
 export function WizardScaleStep({
+  budget, counts, freeCards, defaultCeiling,
   form,
   onChange,
   variant,
@@ -1059,6 +1062,10 @@ export function WizardScaleStep({
   variant?: Variant;
   profile?: SiteProfile;
   pd?: PdInfo;
+  budget?: MemberReplicaBudget;
+  counts?: ReturnType<typeof memberCardCounts>;
+  freeCards?: number;
+  defaultCeiling: boolean;
   disabled?: boolean;
 }) {
   const t = useT();
@@ -1069,9 +1076,35 @@ export function WizardScaleStep({
   );
   const isPd = Boolean(pd?.enabled);
   const shown = (value: string, fallback: string) => value || fallback;
-  const defaultMinReplicas = String(getValuePath(merged, "scaler.minReplicas") ?? 1);
-  const defaultMaxReplicas = String(getValuePath(merged, "scaler.maxReplicas") ?? 1000);
+  const needsSLO = form.scaler && !!(form.scalerMin || form.scalerMax);
+  const defaultMinReplicas = String(replicaBounds(merged).min ?? 1);
+  const defaultMaxReplicas = String(replicaBounds(merged).max ?? t("wizard.scale.defaultMax"));
   const defaultReplicas = String(getValuePath(merged, "replicaCount") ?? 1);
+
+  const replicaField = (key: "replicaCount" | "scalerMin" | "scalerMax", fallback: string) => {
+    const label = f(key === "replicaCount" ? "replicas" : key);
+    const maximum = key === "scalerMax";
+    return (
+      <div className="min-w-0 space-y-1.5">
+        <FloatingField value={shown(form[key], fallback)} label={label}>
+          <FieldInput
+            aria-label={label}
+            type="number"
+            min={1}
+            step={1}
+            value={form[key]}
+            placeholder={fallback}
+            onChange={(e) => onChange({ [key]: e.target.value })}
+          />
+        </FloatingField>
+        {counts && <p className="text-xs text-muted-foreground tabular-nums">
+          {maximum && defaultCeiling
+            ? t("wizard.scale.defaultMaxHint")
+            : t("wizard.scale.gpuCost", { count: maximum ? counts.maxCards : counts.minCards })}
+        </p>}
+      </div>
+    );
+  };
 
   const patchSlo = (key: "ttftMs" | "tpotMs", raw: string) =>
     onChange({
@@ -1086,6 +1119,7 @@ export function WizardScaleStep({
         <div className="grid gap-3 sm:grid-cols-2">
           <button
             type="button"
+            aria-label={t("wizard.scale.fixedTitle")}
             aria-pressed={!form.scaler}
             onClick={() => onChange({ scaler: false })}
             className="ms-wizard-choice-card"
@@ -1095,57 +1129,43 @@ export function WizardScaleStep({
           </button>
           <button
             type="button"
+            aria-label={t("wizard.scale.autoTitle")}
             aria-pressed={form.scaler}
-            disabled={isPd}
+            disabled={isPd || budget?.lws}
             onClick={() => onChange({ scaler: true })}
             className="ms-wizard-choice-card"
           >
             <span className="text-sm font-medium">{t("wizard.scale.autoTitle")}</span>
             <span className="text-xs text-muted-foreground">
-              {isPd ? t("wizard.scale.pdUnsupported") : t("wizard.scale.autoDesc")}
+              {isPd ? t("wizard.scale.pdUnsupported") : budget?.lws ? t("wizard.scale.lwsUnsupported") : t("wizard.scale.autoDesc")}
             </span>
           </button>
         </div>
 
-        {form.scaler ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <FloatingField value={shown(form.scalerMin, defaultMinReplicas)} label={f("scalerMin")}>
-              <FieldInput
-                aria-label={f("scalerMin")}
-                inputMode="numeric"
-                value={form.scalerMin}
-                placeholder={defaultMinReplicas}
-                onChange={(e) => onChange({ scalerMin: e.target.value })}
-              />
-            </FloatingField>
-            <FloatingField value={shown(form.scalerMax, defaultMaxReplicas)} label={f("scalerMax")}>
-              <FieldInput
-                aria-label={f("scalerMax")}
-                inputMode="numeric"
-                value={form.scalerMax}
-                placeholder={defaultMaxReplicas}
-                onChange={(e) => onChange({ scalerMax: e.target.value })}
-              />
-            </FloatingField>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {form.scaler ? (
+            <>
+              {replicaField("scalerMin", defaultMinReplicas)}
+              {replicaField("scalerMax", defaultMaxReplicas)}
+            </>
+          ) : replicaField("replicaCount", defaultReplicas)}
+        </div>
+        {budget && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-md bg-muted/40 px-3 py-2 text-sm tabular-nums" aria-live="polite">
+            {counts && <strong className="font-medium">{t("wizard.scale.resources", {
+              cards: countRange(counts.minCards, counts.maxCards, defaultCeiling),
+            })}</strong>}
+            <span className="text-muted-foreground">{t("wizard.scale.unit", { count: budget.cardsPerReplica })}</span>
+            {freeCards != null && <span className="text-muted-foreground">{t("wizard.scale.available", { count: freeCards })}</span>}
           </div>
-        ) : (
-          <FloatingField value={shown(form.replicaCount, defaultReplicas)} label={f("replicas")}>
-            <FieldInput
-              aria-label={f("replicas")}
-              inputMode="numeric"
-              value={form.replicaCount}
-              placeholder={defaultReplicas}
-              onChange={(e) => onChange({ replicaCount: e.target.value })}
-            />
-          </FloatingField>
         )}
       </FormSection>
 
       <FormSection title={t("wizard.scale.sectionSlo")}>
         <FloatingField layout="inline" label={f("slo")} hint={f("sloHint")}>
-          <Switch aria-label={f("slo")} checked={form.slo} onCheckedChange={(slo) => onChange({ slo })} />
+          <Switch aria-label={f("slo")} checked={form.slo || needsSLO} disabled={needsSLO} onCheckedChange={(slo) => onChange({ slo })} />
         </FloatingField>
-        {form.slo && (
+        {(form.slo || needsSLO) && (
           <div className="grid gap-4 sm:grid-cols-2">
             <FloatingField label={t("wizard.scale.ttftMs")} hint={t("wizard.scale.optionalHint")}>
               <FieldInput

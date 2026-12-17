@@ -91,7 +91,16 @@ async function mount(test: ReturnType<typeof harness>, prefill?: ComponentProps<
 async function configure() {
   await ready(() => expect(button("下一步：配置参数").disabled).toBe(false));
   await click("下一步：配置参数");
-  await ready(() => expect(container.querySelector('[aria-label="GPU 卡数"]'), container.textContent ?? "").not.toBeNull());
+  await ready(() => expect(container.querySelector('[aria-label="GPU 用量"]'), container.textContent ?? "").not.toBeNull());
+}
+function usage() {
+  return [...container.querySelectorAll('[aria-label="GPU 用量"]')].find(element => !element.closest("[hidden]"))?.textContent;
+}
+function scalingSwitch() {
+  const control = [...container.querySelectorAll<HTMLElement>('[role="switch"][aria-label="开启扩缩容"]')]
+    .find(element => !element.closest("[hidden]"));
+  if (!control) throw new Error("Missing autoscaling switch");
+  return control;
 }
 async function review() {
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
@@ -144,28 +153,86 @@ it("blocks creation without permission and performs no bootstrap or write reques
   expect(test.calls).toEqual([]);
 });
 
-it("keeps independent member card drafts when switching, returning from review and renaming", async () => {
+it("switches between fixed and automatic replicas in basics without losing the configured range", async () => {
+  const test = harness();
+  await mount(test);
+  await configure();
+  await input("固定副本数", "2");
+  await act(async () => scalingSwitch().click());
+  expect(field("最少副本")?.value).toBe("2");
+  await input("最多副本", "3");
+  await input("最少副本", "1");
+  await act(async () => scalingSwitch().click());
+  expect(field("固定副本数")?.value).toBe("1");
+  expect(field("最多副本")).toBeUndefined();
+  await act(async () => scalingSwitch().click());
+  expect(field("最多副本")?.value).toBe("3");
+  await act(async () => scalingSwitch().click());
+  await review();
+  const plan = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(plan?.overrides).toMatchObject({ scaler: { enabled: false }, replicaCount: 1 });
+  expect(plan?.overrides).not.toHaveProperty("sloRequirement.extraSpec.maximumDeployment");
+});
+
+it("converts replicas to read-only GPU totals and leaves a cleared maximum out of the SLO", async () => {
+  const test = harness();
+  await mount(test, { catalog: "models", model: "qwen3-8b", variant: "sglang-tp2-h800" });
+  await configure();
+  expect(field("GPU 卡数")).toBeUndefined();
+  expect(field("最大 GPU 卡数")).toBeUndefined();
+  expect(usage()).toContain("2 卡");
+  expect(scalingSwitch().getAttribute("aria-checked")).toBe("false");
+  expect(field("固定副本数")?.value).toBe("1");
+  await act(async () => scalingSwitch().click());
+  expect(field("固定副本数")).toBeUndefined();
+  expect(field("最少副本")?.value).toBe("1");
+  expect(field("最小卡数")).toBeUndefined();
+  expect(field("最大卡数")).toBeUndefined();
+  expect(field("最多副本")?.value).toBe("");
+  expect(usage()).toContain("≥2 卡");
+  await input("最多副本", "2");
+  expect(usage()).toContain("2–4 卡");
+  await click("弹性与 SLO");
+  expect(field("最多副本")?.value).toBe("2");
+  expect(container.textContent).toContain("GPU 用量：2–4 卡");
+  await click("基础配置");
+  expect(usage()).toContain("2–4 卡");
+  await click("弹性与 SLO");
+  await input("最多副本", "");
+  await click("基础配置");
+  expect(field("最多副本")?.value).toBe("");
+  expect(usage()).toContain("≥2 卡");
+  await review();
+  const plan = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(plan?.overrides).toMatchObject({
+    scaler: { enabled: true },
+    sloRequirement: { extraSpec: { minimumDeployment: { type: "replica", value: 1 } } },
+  });
+  expect(plan?.overrides).not.toHaveProperty("sloRequirement.extraSpec.maximumDeployment");
+});
+
+it("keeps independent member replica drafts when switching, returning from review and renaming", async () => {
   const test = harness();
   await mount(test);
   await ready(() => expect(container.querySelector('[aria-label="选择 H800"]')).not.toBeNull());
   await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')!.click());
   await configure();
   await click("配置 A100");
-  await ready(() => expect(field("GPU 卡数")?.value).toBe("1"));
-  await input("GPU 卡数", "2");
+  await ready(() => expect(usage()).toContain("1 卡"));
+  await input("固定副本数", "2");
   await click("配置 H800");
-  await ready(() => expect(field("GPU 卡数")?.value).toBe("2"));
-  await input("GPU 卡数", "4");
+  await ready(() => expect(usage()).toContain("2 卡"));
+  await input("固定副本数", "2");
   await click("配置 A100");
-  await ready(() => expect(field("GPU 卡数")?.value).toBe("2"));
+  await ready(() => expect(usage()).toContain("2 卡"));
   await review();
   await input("服务名称", "renamed-service");
   await ready(() => expect(button("创建模型服务").disabled).toBe(false));
   await click("返回第 2 步调整");
   await click("配置 H800");
-  await ready(() => expect(field("GPU 卡数")?.value).toBe("4"));
+  await ready(() => expect(usage()).toContain("4 卡"));
   await click("配置 A100");
-  await ready(() => expect(field("GPU 卡数")?.value).toBe("2"));
+  await ready(() => expect(usage()).toContain("2 卡"));
   await review();
   await click("创建模型服务");
   await ready(() => {
@@ -204,7 +271,7 @@ it("submits append from the review after changing to an existing service name", 
   const before = test.calls.length;
   await mount(test);
   await configure();
-  await input("GPU 卡数", "2");
+  await input("固定副本数", "2");
   await review();
   await input("服务名称", "existing-service");
   await ready(() => expect(button("确认合入模型服务").disabled).toBe(false));
@@ -317,7 +384,7 @@ it.each([
   await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')!.click());
   await configure();
   await click(`配置 ${target}`);
-  await input("GPU 卡数", target === "H800" ? "4" : "2");
+  await input("固定副本数", "2");
   await click("KV 缓存加速");
   const host = [...container.querySelectorAll("button")].find(element => !element.closest("[hidden]") && element.textContent?.startsWith("本机内存"))!;
   await act(() => host.click());
@@ -330,7 +397,7 @@ it.each([
   await ready(() => expect(button("同步通用配置").disabled).toBe(false));
   await click("同步通用配置");
   await click(`配置 ${target}`);
-  await ready(() => expect(field("GPU 卡数")?.value).toBe(target === "H800" ? "4" : "2"));
+  await ready(() => expect(usage()).toContain(target === "H800" ? "4 卡" : "2 卡"));
   await click("KV 缓存加速");
   await ready(() => expect(field(targetBudget)?.value).toBe(targetValue));
   const targetHost = [...container.querySelectorAll("button")].find(element => !element.closest("[hidden]") && element.textContent?.startsWith("本机内存"))!;
@@ -434,7 +501,7 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')!.click());
   await configure();
   await click("配置 A100");
-  await input("GPU 卡数", "2");
+  await input("固定副本数", "2");
   await click("编辑 YAML");
   const targetYaml = "env:\n  - name: TARGET_ONLY\n    value: retained\n";
   await input("自定义配置", targetYaml);
@@ -452,7 +519,7 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   await click("配置 A100");
   expect(field("自定义配置")?.value).toBe(targetYaml);
   await click("编辑 YAML");
-  expect(field("GPU 卡数")?.value).toBe("2");
+  expect(usage()).toContain("2 卡");
   expect(test.calls.some(call => call.path.endsWith("/plans") || call.path.endsWith("/install"))).toBe(false);
 });
 
@@ -769,7 +836,7 @@ it("skips auto-constraining and warns when weight-eligible nodes lack capacity f
   await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')!.click());
   await configure();
   // gpu-h800-0 has 8 cards; scaling up to 10 cards (5 × TP2) fits the H800 group (24 free) but exceeds the single weight-eligible node.
-  await input("GPU 卡数", "10");
+  await input("固定副本数", "5");
   await click("运行与资源");
   await ready(() => expect(container.textContent).toContain("暂未自动绑定模型调度标签"));
   expect(container.textContent).not.toContain("默认调度标签：model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready");
