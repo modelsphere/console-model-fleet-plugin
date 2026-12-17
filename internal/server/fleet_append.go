@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/util/retry"
 )
 
 func fleetAllSpecMembersDisabled(obj *unstructured.Unstructured) bool {
@@ -69,7 +70,19 @@ func (s *Server) fleetAppendAvailable(ctx context.Context, scope fleetScope, obj
 	return nil
 }
 
-const maxFleetAppendPatchAttempts = 4
+func isOptimisticLockError(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsInvalid(err)
+}
+
+// retryOnOptimisticLock wraps client-go's retry.OnError with retry.DefaultBackoff
+// (Kubernetes's recommended backoff for resources under active controller
+// management), retrying both 409 Conflict and 422 Invalid returned when a
+// JSON Patch /metadata/resourceVersion test precondition fails.
+func retryOnOptimisticLock(ctx context.Context, fn func() error) error {
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool {
+		return ctx.Err() == nil && isOptimisticLockError(err)
+	}, fn)
+}
 
 type fleetAppendInput struct {
 	ModelName   *string            `json:"modelName,omitempty"`
@@ -285,10 +298,39 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 		return resolvedNamespaceClaim
 	}
 
-	currentObj := obj
-	currentState := state
 	var updated *unstructured.Unstructured
-	for attempt := range maxFleetAppendPatchAttempts {
+	firstAttempt := true
+	lastFailedRV := ""
+	err = retryOnOptimisticLock(ctx, func() error {
+		currentObj, currentState := obj, state
+		if !firstAttempt {
+			latest, getErr := kube.GetModelFleet(ctx, cfg.Namespace, name)
+			if apierrors.IsNotFound(getErr) {
+				return fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was deleted while appending; reload and retry")
+			}
+			if getErr != nil {
+				return fleetClusterError(getErr)
+			}
+			if string(latest.GetUID()) != lockedUID {
+				return fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was replaced; reload and retry")
+			}
+			if latest.GetResourceVersion() == lastFailedRV {
+				// The server rejected the patch without the resourceVersion moving,
+				// so retrying the same patch cannot resolve a concurrency race.
+				return fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet changed concurrently; retry")
+			}
+			nextState, stateErr := s.validateFleetAppendTarget(ctx, scope, latest, lockedUID, model, input, memberRefs)
+			if stateErr != nil {
+				return stateErr
+			}
+			if nextState.applied {
+				updated = latest
+				return nil
+			}
+			currentObj, currentState = latest, nextState
+		}
+		firstAttempt = false
+
 		record := currentState.record
 		if record == nil {
 			record = &fleetCreation{Request: fleetRequest{Name: currentObj.GetName(), ModelName: model}}
@@ -300,20 +342,23 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 		if input.OperationID != nil {
 			record.Appends = append(record.Appends, fleetAppendRecord{OperationID: *input.OperationID, Members: input.Members})
 		}
-		creation, err := json.Marshal(record)
-		if err != nil {
-			writeFleetError(w, err)
-			return
+		creation, marshalErr := json.Marshal(record)
+		if marshalErr != nil {
+			return marshalErr
 		}
-		updated, err = kube.AppendModelFleetMembers(ctx, currentObj, members, string(creation))
-		if err == nil {
-			break
+		patched, patchErr := kube.AppendModelFleetMembers(ctx, currentObj, members, string(creation))
+		if patchErr != nil {
+			if isOptimisticLockError(patchErr) {
+				lastFailedRV = currentObj.GetResourceVersion()
+				return patchErr
+			}
+			return fleetClusterError(patchErr)
 		}
-		if !apierrors.IsConflict(err) && !apierrors.IsInvalid(err) {
-			writeFleetError(w, fleetClusterError(err))
-			return
-		}
-		if attempt+1 >= maxFleetAppendPatchAttempts || ctx.Err() != nil {
+		updated = patched
+		return nil
+	})
+	if err != nil {
+		if isOptimisticLockError(err) {
 			if ctx.Err() != nil {
 				writeFleetError(w, fleetClusterError(ctx.Err()))
 				return
@@ -321,37 +366,8 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet changed concurrently; retry"))
 			return
 		}
-		latest, getErr := kube.GetModelFleet(ctx, cfg.Namespace, name)
-		if apierrors.IsNotFound(getErr) {
-			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was deleted while appending; reload and retry"))
-			return
-		}
-		if getErr != nil {
-			writeFleetError(w, fleetClusterError(getErr))
-			return
-		}
-		if string(latest.GetUID()) != lockedUID {
-			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was replaced; reload and retry"))
-			return
-		}
-		if latest.GetResourceVersion() == currentObj.GetResourceVersion() {
-			// The server rejected the patch without the resourceVersion moving,
-			// so retrying the same patch cannot resolve a concurrency race.
-			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet changed concurrently; retry"))
-			return
-		}
-		nextState, stateErr := s.validateFleetAppendTarget(ctx, scope, latest, lockedUID, model, input, memberRefs)
-		if stateErr != nil {
-			writeFleetError(w, stateErr)
-			return
-		}
-		if nextState.applied {
-			w.Header().Set("Cache-Control", "no-store")
-			writeJSON(w, http.StatusOK, fleetView(latest))
-			return
-		}
-		currentObj = latest
-		currentState = nextState
+		writeFleetError(w, err)
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, fleetView(updated))

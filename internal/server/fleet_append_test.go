@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kfake "k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/retry"
 )
 
 const fleetAppendTestRequest = `{"modelName":"qwen3-8b","operationId":"append-1","members":[{"name":"member-02","namespace":"models","release":"qwen-02"}]}`
@@ -778,8 +779,8 @@ func TestAppendInferenceFleetMembersOptimisticConcurrencyRetry(t *testing.T) {
 		})
 
 		fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest), 409, "FleetChanged")
-		if patchAttempts != maxFleetAppendPatchAttempts {
-			t.Fatalf("expected %d patch attempts before giving up, got %d", maxFleetAppendPatchAttempts, patchAttempts)
+		if patchAttempts != retry.DefaultBackoff.Steps {
+			t.Fatalf("expected %d patch attempts before giving up, got %d", retry.DefaultBackoff.Steps, patchAttempts)
 		}
 	})
 
