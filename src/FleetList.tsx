@@ -1,6 +1,6 @@
 import { TuningBadge } from "./TuningBadge";
 import { useEffect, useMemo, useState } from "react";
-import { CircleHelp, Code2, ExternalLink, FlaskConical, Layers, MoreHorizontal, Plus, Power, Search, Trash2 } from "lucide-react";
+import { CircleHelp, Code2, ExternalLink, FlaskConical, Layers, MoreHorizontal, Plus, Search } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Alert,
@@ -29,11 +29,12 @@ import {
   type StatusVariant,
 } from "@modelsphere/ui";
 import { type Fleet, type FleetApi, type ReleaseReference } from "./api";
-import { FleetShutdownDialog, shutdownStatus } from "./FleetShutdownDialog";
+import { shutdownStatus } from "./FleetShutdownDialog";
 import { fleetOperationMessage } from "./fleetOperationMessage";
-import { FleetDeletionDialog, deletionStatus } from "./FleetDeletionDialog";
-import { fleetOperationActive } from "./useFleetOperation";
-import { FleetStartupDialog, startupStatus } from "./FleetStartupDialog";
+import { deletionStatus } from "./FleetDeletionDialog";
+import { currentCondition, gatewayWithdrawn, useFleetActions, type FleetActionAccess } from "./useFleetActions";
+export { gatewayWithdrawn } from "./useFleetActions";
+import { startupStatus } from "./FleetStartupDialog";
 import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, memberHealth, memberRecipePath, type FleetModels, type MemberService } from "./memberServices";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
 import type { InvocationScope } from "./modelAccess";
@@ -51,17 +52,13 @@ import {
 import { localizeStatus } from "./statusLabels";
 import { useContext } from "react";
 
-interface FleetListProps {
+interface FleetListProps extends FleetActionAccess {
   embedded?: boolean;
   fleets: Fleet[];
   loading: boolean;
   error: string;
   canCreate: boolean;
   onCreate: () => void;
-  shutdownApi?: FleetApi;
-  canShutdown?: boolean;
-  canDelete?: boolean;
-  shutdownUnavailable?: boolean;
   onRefresh?: () => void;
   memberApi?: FleetApi;
   memberServicePath?: (member: ReleaseReference) => string;
@@ -86,17 +83,6 @@ const formatNumber = new Intl.NumberFormat("zh-CN");
 
 function numberText(value?: number) {
   return value === undefined ? "—" : formatNumber.format(value);
-}
-
-function currentCondition(fleet: Fleet, type: string) {
-  return fleet.status?.conditions?.find((condition) =>
-    condition.type === type && (condition.observedGeneration ?? fleet.status?.observedGeneration) === fleet.metadata.generation,
-  );
-}
-
-export function gatewayWithdrawn(fleet: Fleet) {
-  const gateway = currentCondition(fleet, "GatewaySynced");
-  return gateway?.status === "True" && gateway.reason === "AllMembersDisabled";
 }
 
 export function publishedStatus(fleet: Fleet): DisplayStatus {
@@ -445,8 +431,7 @@ export function FleetList({
   }, [memberApi, modelLookupKey, modelReload]);
   const [invocationFleet, setInvocationFleet] = useState<FleetRow | null>(null);
   const selectedFleet = invocationFleet && (fleets.find(({ metadata }) => metadata.uid === invocationFleet.metadata.uid) ?? invocationFleet);
-  const [powerAction, setPowerAction] = useState<{ action: "shutdown" | "startup" | "deletion"; fleet: FleetRow } | null>(null);
-  const powerFleet = powerAction && (fleets.find(({ metadata }) => metadata.uid === powerAction.fleet.metadata.uid) ?? powerAction.fleet);
+  const { actionsFor, dialogs } = useFleetActions(fleets, { shutdownApi, canShutdown, canDelete, shutdownUnavailable }, onRefresh);
   const needle = search.trim().toLowerCase();
   const hardwareOptions = useMemo(
     () => [...new Set(fleets.flatMap((fleet) => fleet.spec.members.map((member) => member.hardware.model)).filter(Boolean))].sort(),
@@ -494,42 +479,7 @@ export function FleetList({
       icon: <Code2 className="fleet:size-3.5" aria-hidden />,
       onClick: () => setInvocationFleet(fleet),
     }];
-    if (!shutdownApi) return invocationActions;
-    const powerInProgress = [fleet.startup, fleet.shutdown].some((op) => op && fleetOperationActive(op));
-    const allowNewDeletion = canDelete && !powerInProgress && !!fleet.creation?.request.members.length;
-    const deletion: RowAction<FleetRow>[] = fleet.deletion || allowNewDeletion ? [{
-      key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "删除",
-      icon: <Trash2 className="fleet:size-3.5" aria-hidden />, danger: true,
-      onClick: () => setPowerAction({ action: "deletion", fleet }),
-    }] : [];
-    if (fleet.deletion) return [...invocationActions, ...deletion];
-    const powerActions = (): RowAction<FleetRow>[] => {
-      const startupPhase = fleet.startup?.phase;
-      const phase = startupPhase === "completed" ? undefined : fleet.shutdown?.phase;
-      const managed = !!fleet.creation?.request.members.length;
-      const canSubmit = canShutdown && managed;
-      const canStart = canSubmit && !shutdownUnavailable && fleet.startupAvailable === true;
-      if (startupPhase && startupPhase !== "completed" || phase === "completed" && canStart) {
-        return [{
-          key: "startup",
-          label: startupPhase === "blocked" ? (canStart ? "继续开机" : "查看失败原因") : startupPhase ? "查看开机进度" : "开机",
-          icon: <Power className="fleet:size-3.5" aria-hidden />,
-          onClick: () => setPowerAction({ action: "startup", fleet }),
-        }];
-      }
-      if (phase === "completed") return [];
-      if (!phase && !canSubmit && !(shutdownUnavailable && managed)) return [];
-      const canContinue = canSubmit && !shutdownUnavailable && (phase === "blocked" || !phase && gatewayWithdrawn(fleet));
-      return [{
-        key: "shutdown",
-        label: canContinue ? "继续关机" : phase === "blocked" ? "查看失败原因" : phase ? "查看关机进度" : canSubmit ? "关机" : "关机不可用",
-        icon: <Power className="fleet:size-3.5" aria-hidden />,
-        danger: canSubmit && (!phase || canContinue),
-        onClick: () => setPowerAction({ action: "shutdown", fleet }),
-      }];
-    };
-    return [...invocationActions, ...powerActions(), ...deletion];
-
+    return [...invocationActions, ...actionsFor(fleet)];
   };
   const actionsColumn: FleetColumn = {
     key: "actions", title: "操作", width: 72, align: "center", fixed: "right", hideable: false,
@@ -681,21 +631,7 @@ export function FleetList({
           onClose={() => setInvocationFleet(null)}
         />
       )}
-      {shutdownApi && powerFleet && powerAction?.action === "deletion" && (
-        <FleetDeletionDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
-          canDelete={canDelete} onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
-      )}
-      {shutdownApi && powerFleet && powerAction?.action === "shutdown" && (
-        <FleetShutdownDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
-          canShutdown={canShutdown && !!powerFleet.creation?.request.members.length}
-          shutdownUnavailable={shutdownUnavailable}
-          onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
-      )}
-      {shutdownApi && powerFleet && powerAction?.action === "startup" && (
-        <FleetStartupDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
-          canStart={canShutdown && !!powerFleet.creation?.request.members.length && !shutdownUnavailable && powerFleet.startupAvailable === true}
-          onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
-      )}
+      {dialogs}
     </div></FleetHardwareProvider>
   );
 }

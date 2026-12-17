@@ -379,7 +379,7 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   const recipes = model && active ? matchingRecipes(model, active) : [];
   return <>
     <section className="fleet-selection-panel" aria-label="硬件选择">
-      <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>2. 硬件</h3><Badge variant="outline">已选 {rows.length} / {inventory?.length ?? 0} 种</Badge></div><p>勾选要部署的 GPU 硬件（支持多选）；空闲卡数为节点级可分配数，实际调度受集群配额约束。</p></header>
+      <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>2. 硬件</h3><Badge variant="outline">已选 {rows.length} / {inventory?.length ?? 0} 种</Badge></div></header>
       <div className="fleet-selection-scroll">
         {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice> : !inventory ? <Spinner text="正在读取 GPU 资源…" wrapperClassName={stepLoadingClassName} /> : !inventory.length ? <p>当前集群没有 GPU 资源。</p> : inventory.map((group) => {
           const compatible = model ? matchingRecipes(model, group) : [];
@@ -399,7 +399,7 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
       </div>
     </section>
     <section className="fleet-selection-panel" aria-label="配方选择">
-      <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>3. 配方 {active && <Badge variant="info">{active.product}</Badge>}</h3><Badge variant="outline">{recipes.length} 个兼容配方</Badge></div><p>{active ? `为 ${active.product} 选择要使用的推理部署配方` : "选择硬件查看对应部署配方"}</p></header>
+      <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>3. 配方 {active && <Badge variant="info">{active.product}</Badge>}</h3><Badge variant="outline">{recipes.length} 个兼容配方</Badge></div></header>
       <div className="fleet-selection-scroll">
         {recipes.map((recipe) => { const selected = active && groups[active.id]?.recipe.id === recipe.id; const capacityError = active && recipeCapacityError(recipe, active); return <button key={recipe.id} type="button" disabled={!!capacityError} aria-pressed={!!selected} className="fleet-wizard-choice-card fleet:w-full" onClick={() => active && onChange(active.id, recipeDefaults(recipe))}>
           <span className="fleet:flex fleet:justify-between fleet:gap-2"><strong className="fleet:text-xs">{recipe.id}</strong>{selected && <Badge variant="info">已选用</Badge>}</span>
@@ -571,7 +571,7 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
     };
   };
   return <div className="fleet-parameter-panel">
-    <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3><p>共 {rows.length} 组显卡 · 点击切换右侧配置对象</p></header>{rows.map(({group,recipe,selection,range,defaultCeiling}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
+    <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3></header>{rows.map(({group,recipe,selection,range,defaultCeiling}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
       <span className="fleet-member-card-row"><strong title={group.product}>{group.product}</strong><span className="fleet-member-card-count">{countRange(selection.minCards,selection.maxCards,defaultCeiling)} 卡 · {countRange(range.minReplicas,range.maxReplicas,defaultCeiling)} 实例</span></span>
       <span className="fleet-member-card-row"><span className="fleet-member-card-recipe" title={recipe.id}>{recipe.id}</span><span className="fleet-member-card-badges">{recipeInfo(model, recipe).optimized && <Badge variant="info">调优</Badge>}{recipeInfo(model, recipe).isDefault && <Badge variant="outline">默认</Badge>}{!!drafts[group.id]?.changedCount && <Badge variant="info">已改 {drafts[group.id].changedCount} 项</Badge>}</span></span>
     </button>)}</aside>
@@ -792,7 +792,7 @@ function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, o
         </div>
         {completed ? <Badge variant="success">{appending ? "资源已添加到模型服务" : "模型服务已创建"}</Badge> : <Badge variant={execution.phase === "failed" ? "warning" : "info"}>{execution.phase === "failed" ? appending ? "添加待继续" : "创建待继续" : appending && (publishing || running) ? "正在添加资源…" : publishing ? "正在发布模型服务" : running ? "正在执行创建步骤" : "可以继续安装"}</Badge>}
       </div>
-      <ol aria-label="创建执行步骤" className="fleet-exec-steps fleet:mt-5 fleet:border-t fleet:border-border fleet:pt-5">
+      <ol aria-label="创建执行步骤" className="fleet-exec-steps fleet:border-t fleet:border-border">
         {executionSteps.map((item, index) => {
           const isLast = index === executionSteps.length - 1;
           return (

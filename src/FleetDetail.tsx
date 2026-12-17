@@ -1,7 +1,10 @@
+import { Code2, MoreHorizontal, RefreshCw } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@modelsphere/ui";
+import { gatewayWithdrawn, useFleetActions, type FleetActionAccess } from "./useFleetActions";
 import { TuningBadge } from "./TuningBadge";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, PanelTabs, PropertyList, ResourceTable, SectionCard, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger, type ResourceColumn, type StatusVariant } from "@modelsphere/ui";
+import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, PanelTabs, PropertyList, ResourceTable, SectionCard, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger, type ResourceColumn, type RowAction, type StatusVariant } from "@modelsphere/ui";
 import { planValues, planWeightPath, type Fleet, type FleetApi, type ReleaseReference, type SwissNode, type SwissObject, type SwissPod } from "./api";
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
@@ -13,6 +16,7 @@ import { fleetModelKey, fleetServiceName, loadMemberServices, memberHealth, memb
 import { workloadApi, type K8sEvent } from "@inferences/workload-api";
 
 interface FleetDetailProps {
+  actionAccess?: FleetActionAccess;
   fleet: Fleet;
   memberApi?: FleetApi;
   memberServicePath?: (member: ReleaseReference) => string;
@@ -181,7 +185,7 @@ function podLogPath(basePath: string | undefined, podName: string): string | und
   return `${basePath}${sep}${new URLSearchParams({ tab: "logs", pod: podName })}`;
 }
 
-export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPath, invocationScope, error, onBack, onRefresh }: FleetDetailProps) {
+export function FleetDetail({ fleet, actionAccess = {}, memberApi, memberServicePath, playgroundPath, invocationScope, error, onBack, onRefresh }: FleetDetailProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
@@ -285,7 +289,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
   const stageLabel = useStatusLabel(status.stage ?? "");
   const conditions = fleet.status?.conditions ?? [];
   const current = (condition: (typeof conditions)[number]) => (condition.observedGeneration ?? fleet.status?.observedGeneration) === fleet.metadata.generation;
-  const withdrawn = conditions.some((condition) => current(condition) && condition.type === "GatewaySynced" && condition.status === "True" && condition.reason === "AllMembersDisabled");
+  const withdrawn = gatewayWithdrawn(fleet);
   const endpoint = withdrawn ? undefined : fleetGatewayEndpoint(fleet.status?.endpoint);
   const isReady = status.variant === "success";
   const playgroundUrl = playgroundPath && isReady ? playgroundPath(fleetServiceName(fleet)) : undefined;
@@ -583,10 +587,12 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
   const modelIncomplete = rows.some(({ service }) => !service?.recipe);
   const refresh = () => { onRefresh(); setReload((value) => value + 1); };
 
-  const headerActions = [
-    ...(playgroundUrl ? [{ key: "playground", label: "打开实验场", onClick: () => navigate(playgroundUrl) }] : []),
-    { key: "invoke", label: "调用示例", onClick: () => setInvocationOpen(true) },
-    { key: "refresh", label: "刷新", onClick: refresh },
+  const { actionsFor, dialogs } = useFleetActions([fleet], actionAccess, refresh);
+  const invoke = { key: "invoke", label: "调用示例", icon: <Code2 aria-hidden />, onClick: () => setInvocationOpen(true) };
+  const primary = playgroundUrl ? { key: "playground", label: "打开实验场", onClick: () => navigate(playgroundUrl) } : invoke;
+  const moreActions: RowAction<Fleet>[] = [
+    ...(playgroundUrl ? [invoke] : []),
+    ...actionsFor(fleet),
   ];
 
   return <div className="fleet:h-full fleet:overflow-auto fleet:bg-surface-page">
@@ -596,7 +602,29 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         <DetailHeader title={fleetServiceName(fleet)} onBack={onBack} backLabel="模型服务"
           status={{ tone: status.variant, label: statusLabel, animated: status.animated }}
           notice={status.message || status.reason || status.stage ? { tone: status.variant, title: status.message || stageLabel || statusLabel, detail: status.reason } : undefined}
-          actions={headerActions}
+          additionalActions={<>
+            <Button variant="outline" size="icon-sm" aria-label="刷新" title="刷新" onClick={refresh}>
+              <RefreshCw className="fleet:size-4" aria-hidden />
+            </Button>
+            <Button variant="outline" size="sm" onClick={primary.onClick}>{primary.label}</Button>
+            {moreActions.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger openOnHover delay={120} closeDelay={180} render={
+                  <Button variant="outline" size="icon-sm" aria-label="更多操作">
+                    <MoreHorizontal className="fleet:size-4" aria-hidden />
+                  </Button>
+                } />
+                <DropdownMenuContent align="end">
+                  {moreActions.map((action) => (
+                    <DropdownMenuItem key={action.key} variant={action.danger ? "destructive" : undefined}
+                      onClick={() => action.onClick(fleet)}>
+                      {action.icon}{action.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </>}
           meta={[
             { label: "推理服务", value: `${fleet.spec.members.length} 个 · ${hardware.length} 种硬件` },
             { label: "占用算力", value: gpuSummaryText },
@@ -776,6 +804,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         </TabsContent>
       </Tabs>
     </div>
+    {dialogs}
     {invocationOpen && (
       <FleetInvocationSheet
         fleet={fleet}

@@ -115,22 +115,6 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, def
 
     <aside className="fleet-wizard-aside">
       <SectionCard
-        title="部署摘要"
-        actions={<Badge variant={serviceNameError || previewError ? "warning" : previewReady ? "info" : "outline"}>{serviceNameError || previewError ? "需处理" : previewLoading ? "生成中" : previewReady ? "已就绪" : "待生成"}</Badge>}
-      >
-        <dl className="fleet:flex fleet:flex-col fleet:gap-2.5 fleet:text-xs">
-          {summaryRows.map((row) => (
-            <div key={row.key} className="fleet:flex fleet:items-baseline fleet:justify-between fleet:gap-3 fleet:border-b fleet:border-border fleet:pb-2 fleet:last:border-b-0 fleet:last:pb-0">
-              <dt className="fleet:shrink-0 fleet:text-muted-foreground">{row.label}</dt>
-              <dd className="fleet:min-w-0 fleet:truncate fleet:text-right fleet:font-medium fleet:text-foreground" title={row.value}>
-                {row.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </SectionCard>
-
-      <SectionCard
         title="已选模型"
         icon={<Box aria-hidden className="fleet:size-4" />}
         actions={<Button type="button" size="sm" variant="ghost" onClick={onEditModel}><Pencil aria-hidden className="fleet:size-3.5" />更换模型</Button>}
@@ -150,6 +134,22 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, def
             </a>
           </p>}
         </div>
+      </SectionCard>
+
+      <SectionCard
+        title="部署摘要"
+        actions={<Badge variant={serviceNameError || previewError ? "warning" : previewReady ? "info" : "outline"}>{serviceNameError || previewError ? "需处理" : previewLoading ? "生成中" : previewReady ? "已就绪" : "待生成"}</Badge>}
+      >
+        <dl className="fleet:flex fleet:flex-col fleet:gap-2.5 fleet:text-xs">
+          {summaryRows.map((row) => (
+            <div key={row.key} className="fleet:flex fleet:items-baseline fleet:justify-between fleet:gap-3 fleet:border-b fleet:border-border fleet:pb-2 fleet:last:border-b-0 fleet:last:pb-0">
+              <dt className="fleet:shrink-0 fleet:text-muted-foreground">{row.label}</dt>
+              <dd className="fleet:min-w-0 fleet:truncate fleet:text-right fleet:font-medium fleet:text-foreground" title={row.value}>
+                {row.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
       </SectionCard>
     </aside>
   </div>;

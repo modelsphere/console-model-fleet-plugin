@@ -314,3 +314,43 @@ it("counts node-bound Pending pods as scheduled, preserves unknown PD GPU teleme
   expect(container.textContent).toContain("2 卡");
   expect(container.textContent).not.toContain("未调度");
 });
+
+it.each([
+  { allowed: true, stopped: false, expected: ["关机", "删除"] },
+  { allowed: true, stopped: true, expected: ["开机", "删除"] },
+  { allowed: false, stopped: false, expected: [] },
+])("folds detail actions by permission and power state ($allowed, $stopped)", async ({ allowed, stopped, expected }) => {
+  const fleet: Fleet = {
+    metadata: { name: "demo", namespace: "llm-route", uid: "uid-demo", generation: 1, creationTimestamp: "2026-12-17T00:00:00Z" },
+    spec: { modelName: "demo", members: [] },
+    creation: { operationId: "op", request: { name: "demo", modelName: "demo", members: [{ name: "m", namespace: "demo", release: "demo-01" }] } },
+    startupAvailable: true,
+    shutdown: stopped ? { id: "op", fleetUID: "uid-demo", phase: "completed", updatedAt: "2026-12-17T00:00:00Z", gateway: { state: "withdrawn" }, members: [] } : undefined,
+  };
+  const onRefresh = vi.fn();
+  const shutdownApi = { getFleetDeletion: vi.fn().mockResolvedValue(null), startFleetDeletion: vi.fn() } as unknown as FleetApi;
+  await act(async () => root.render(
+    <MemoryRouter>
+      <FleetDetail fleet={fleet} actionAccess={{ shutdownApi, canShutdown: allowed, canDelete: allowed }}
+        onBack={() => {}} onRefresh={onRefresh} />
+    </MemoryRouter>,
+  ));
+  const refresh = container.querySelector<HTMLButtonElement>('button[aria-label="刷新"]')!;
+  expect(refresh.textContent).toBe("");
+  expect(refresh.parentElement?.firstElementChild).toBe(refresh);
+  expect(refresh.nextElementSibling?.textContent).toBe("调用示例");
+  await act(async () => refresh.click());
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+  const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]');
+  if (!allowed) {
+    expect(trigger).toBeNull();
+    return;
+  }
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  await act(async () => trigger!.click());
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+  expect(items.map(item => item.textContent)).toEqual(expected);
+  await act(async () => items.at(-1)!.click());
+  expect(document.body.textContent).toContain("删除模型服务");
+  expect(shutdownApi.startFleetDeletion).not.toHaveBeenCalled();
+});
