@@ -11,6 +11,7 @@ import { useReleaseObjects } from "@swiss/components/ReleaseObjects";
 import { ReleaseObjects } from "@swiss/components/ReleaseObjects";
 import { Endpoint } from "@swiss/components/Endpoint";
 import { Provenance } from "@swiss/components/Provenance";
+import { overrideKeys } from "./override-yaml";
 import { useT } from "@inferences/i18n";
 import { modelLine, parseTab, releaseState, runsPath, sloBlocked, visibleTabs, type Tab } from "@inferences/lib";
 import { evaluateResourceAction } from "@inferences/extensions/registry";
@@ -115,6 +116,7 @@ export function InferenceDetail() {
   const external = s.external;
   const untracked = !plan.data && plan.isError;
   const source = plan.data?.source;
+  const editKeys = overrideKeys(plan.data?.layers?.edit ?? {});
   const model = modelLine(source ?? {}) || s.model;
   const pods = s.pods.map((p) => p.name);
   const hasLiveSLO = objects.data?.objects.some(o => o.ref.kind === "LLMSLORequirement" && o.live?.spec);
@@ -167,6 +169,12 @@ export function InferenceDetail() {
           ]}
           metaColumns={4}
         />
+        {editKeys.length > 0 && (
+          <div className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm">
+            {t("deploy.overrides.active")}
+            <code className="block break-all text-xs">{editKeys.join(", ")}</code>
+          </div>
+        )}
         <ResourceExtensionSurface
           resourceType="inference-service"
           resourceKey={resourceKey}

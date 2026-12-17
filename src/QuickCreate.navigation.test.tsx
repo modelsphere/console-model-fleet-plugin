@@ -6,6 +6,7 @@ import { createApi, planValues, type Transport } from "./api";
 import { QuickCreate } from "./QuickCreate";
 import { mockTransport, newMockState } from "../preview/data";
 import { setLocale } from "./inferences/test-support/i18n";
+import { parseValues } from "./inferences/override-yaml";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -25,11 +26,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function button(label: string) {
-  const found = [...container.querySelectorAll("button")].find(element =>
+function control<T extends HTMLElement>(selector: string, label: string) {
+  const found = [...container.querySelectorAll<T>(selector)].find(element =>
     !element.closest("[hidden]") && (element.textContent?.trim() === label || element.getAttribute("aria-label") === label));
-  if (!found) throw new Error(`Missing button ${label}: ${container.textContent}`);
+  if (!found) throw new Error(`Missing ${selector} ${label}: ${container.textContent}`);
   return found;
+}
+function button(label: string) {
+  return control<HTMLButtonElement>("button", label);
 }
 async function ready(check: () => void) {
   await vi.waitFor(async () => {
@@ -38,7 +42,7 @@ async function ready(check: () => void) {
   }, { timeout: 3000, interval: 15 });
 }
 async function click(label: string) {
-  await act(() => button(label).click());
+  await act(() => control('button, [role="switch"]', label).click());
 }
 function field(label: string) {
   return [...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")]
@@ -377,7 +381,7 @@ it("clears stale node and localPath prefill when switching to another model in s
 it.each([
   ["A100", "H800", "每引擎主机缓存预算", "32GB", "主机内存缓存预算（GB）", "96"],
   ["H800", "A100", "主机内存缓存预算（GB）", "32", "每引擎主机缓存预算", "96GB"],
-])("syncs host KV mode from %s to %s while preserving the target recipe, GPU allocation and engine budget", async (source, target, sourceBudget, sourceValue, targetBudget, targetValue) => {
+])("keeps %s and %s host KV budgets and GPU allocations independent when switching members", async (source, target, sourceBudget, sourceValue, targetBudget, targetValue) => {
   const test = harness();
   await mount(test);
   await ready(() => expect(container.querySelector('[aria-label="选择 H800"]')).not.toBeNull());
@@ -394,14 +398,14 @@ it.each([
   const sourceHost = [...container.querySelectorAll("button")].find(element => !element.closest("[hidden]") && element.textContent?.startsWith("本机内存"))!;
   await act(() => sourceHost.click());
   await input(sourceBudget, sourceValue);
-  await ready(() => expect(button("同步通用配置").disabled).toBe(false));
-  await click("同步通用配置");
+  expect(container.textContent).not.toContain("同步通用配置");
   await click(`配置 ${target}`);
-  await ready(() => expect(usage()).toContain(target === "H800" ? "4 卡" : "2 卡"));
-  await click("KV 缓存加速");
+  expect(button("KV 缓存加速").getAttribute("aria-current")).toBe("step");
   await ready(() => expect(field(targetBudget)?.value).toBe(targetValue));
   const targetHost = [...container.querySelectorAll("button")].find(element => !element.closest("[hidden]") && element.textContent?.startsWith("本机内存"))!;
   expect(targetHost.getAttribute("aria-pressed")).toBe("true");
+  await click("基础配置");
+  await ready(() => expect(usage()).toContain(target === "H800" ? "4 卡" : "2 卡"));
   await review();
   await click("创建模型服务");
   await ready(() => {
@@ -418,6 +422,37 @@ it.each([
   expect(planValues(plan).localKVOffload).toMatchObject({ enabled: true, ...(target === "H800" ? { hicache: { size: 96 } } : { mooncakeStore: { globalSegmentSize: "96GB" } }) });
 });
 
+it("places YAML guidance in one toolbar and follows native fullscreen and Escape without remounting the editor", async () => {
+  await mount(harness());
+  await configure();
+  await click("编辑 YAML");
+  const editor = field("自定义配置") as HTMLTextAreaElement;
+  const panel = editor.closest<HTMLElement>('[aria-label="编辑服务配置"]')!;
+  const toolbar = panel.querySelector(".fleet-member-toolbar")!;
+  expect(panel.textContent?.match(/YAML 配置/g)).toHaveLength(1);
+  expect(toolbar.textContent).toContain("单击字段在其他栏定位");
+  expect(toolbar.textContent).toContain("覆盖值优先于表单");
+  expect(panel.querySelector(".ms-wizard-yaml-workspace")?.firstElementChild?.querySelector('[role="combobox"]')).not.toBeNull();
+  await input("自定义配置", "engine:\n\n  port: 80\n");
+  expect(panel.querySelector(".ms-yaml-line-numbers")?.textContent).toBe("1\n2\n3\n4");
+  editor.setSelectionRange(3, 5);
+  const request = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Fullscreen disabled"));
+  Object.defineProperty(panel, "requestFullscreen", { value: request });
+  await click("全屏");
+  expect(request).toHaveBeenCalledOnce();
+  expect(button("退出全屏").getAttribute("aria-pressed")).toBe("true");
+  await act(() => { document.dispatchEvent(new Event("fullscreenchange")); });
+  expect(button("全屏").getAttribute("aria-pressed")).toBe("false");
+
+  await click("全屏");
+  expect(panel.classList.contains("ms-wizard-yaml-fullscreen")).toBe(true);
+  await act(() => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(panel.classList.contains("ms-wizard-yaml-fullscreen")).toBe(false);
+  expect(field("自定义配置")).toBe(editor);
+  expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 5]);
+  expect(editor.value).toBe("engine:\n\n  port: 80\n");
+});
+
 it("preserves invalid YAML across member switches and step remounts, restores layout, and blocks review until corrected", async () => {
   const test = harness();
   await mount(test);
@@ -427,14 +462,16 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   await click("配置 H800");
   await click("编辑 YAML");
   expect(container.querySelector('.fleet-member-editor-instance:not([hidden]) [aria-label="配置章节"]')).toBeNull();
+  expect(container.textContent).not.toContain("高级编辑");
+  expect(field("自定义配置")?.readOnly).toBe(false);
   await input("自定义配置", "model: [");
-  await click("最大化");
-  expect(container.querySelector(".fleet-inline-editor-maximized")).not.toBeNull();
-  await click("还原");
-  expect(container.querySelector(".fleet-inline-editor-maximized")).toBeNull();
-  await click("最大化");
+  await click("全屏");
+  expect(container.querySelector(".ms-wizard-yaml-fullscreen")).not.toBeNull();
+  await click("退出全屏");
+  expect(container.querySelector(".ms-wizard-yaml-fullscreen")).toBeNull();
+  await click("全屏");
   await click("编辑 YAML");
-  expect(container.querySelector(".fleet-inline-editor-maximized")).toBeNull();
+  expect(container.querySelector(".ms-wizard-yaml-fullscreen")).toBeNull();
   await click("配置 A100");
   await click("编辑 YAML");
   await input("自定义配置", "env:\n  - name: ONLY_A100\n    value: kept\n");
@@ -494,7 +531,7 @@ it("opens each runtime topology box's corresponding real configuration tab", asy
   }
 });
 
-it("rejects unsupported shared KV sync without changing either member or reporting success", async () => {
+it("keeps member YAML edits separate without showing common configuration sync actions", async () => {
   const test = harness();
   await mount(test);
   await ready(() => expect(container.querySelector('[aria-label="选择 H800"]')).not.toBeNull());
@@ -503,17 +540,15 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   await click("配置 A100");
   await input("固定副本数", "2");
   await click("编辑 YAML");
-  const targetYaml = "env:\n  - name: TARGET_ONLY\n    value: retained\n";
+  const targetYaml = field("自定义配置")!.value + "env:\n  - name: TARGET_ONLY\n    value: retained\n";
   await input("自定义配置", targetYaml);
   await click("配置 H800");
   await click("编辑 YAML");
-  const sourceYaml = "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
+  const sourceYaml = field("自定义配置")!.value + "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
   await input("自定义配置", sourceYaml);
   await click("编辑 YAML");
-  await ready(() => expect(button("同步通用配置").disabled).toBe(false));
-  await click("同步通用配置");
-  expect(container.textContent).toContain("不支持共享 KV");
-  expect(container.textContent).not.toContain("已将非硬件绑定通用配置同步");
+  expect(container.textContent).not.toContain("同步通用配置");
+  expect(container.textContent).not.toContain("修正配置错误后同步");
   await click("编辑 YAML");
   expect(field("自定义配置")?.value).toBe(sourceYaml);
   await click("配置 A100");
@@ -992,3 +1027,399 @@ it("uses ConfirmDialog instead of window.confirm when leaving after edits and hi
     window.confirm = originalConfirm;
   }
 }, 15_000);
+
+it("shows the initial form values in custom YAML without copying chart defaults or persisting form fields as edits", async () => {
+  const test = harness();
+  await mount(test);
+  await configure();
+  expect(field("固定副本数")?.value).toBe("1");
+  await click("编辑 YAML");
+  const initial = field("自定义配置")!.value;
+  expect(parseValues(initial)).toMatchObject({
+    replicaCount: 1,
+    scaler: { enabled: false },
+    serviceMonitor: { enabled: false },
+    modelRoute: { enabled: true },
+    model: { localPath: "/models/qwen3-8b" },
+  });
+  expect(initial).not.toContain("imagePullSecrets");
+  expect(initial).not.toContain("draft-member");
+  const finalLines = container.querySelectorAll('section[aria-label="最终配置"] pre > div > span:last-child');
+  const final = parseValues([...finalLines].map(line => line.textContent).join("\n"));
+  expect(final).toMatchObject(parseValues(initial));
+  expect(final).toHaveProperty("imagePullSecrets");
+  await input("自定义配置", initial.replace("replicaCount: 1", "replicaCount: 2") + "extraFlag: true\n");
+  await click("编辑 YAML");
+  expect(field("固定副本数")?.value).toBe("2");
+  await input("固定副本数", "1");
+  await click("编辑 YAML");
+  expect(parseValues(field("自定义配置")!.value)).toEqual({ ...parseValues(initial), extraFlag: true });
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(request?.overrides).toMatchObject({ replicaCount: 1, scaler: { enabled: false } });
+  const edits = parseValues(String(request?.editsYAML));
+  expect(edits.extraFlag).toBe(true);
+  expect(edits).not.toHaveProperty("replicaCount");
+  expect(edits).not.toHaveProperty("scaler");
+  expect(edits).not.toHaveProperty("serviceMonitor");
+});
+
+it("loads chart defaults on step two and round-trips form values without persisting them as manual overrides", async () => {
+  const endpoint = "/api/deploy/v2/compose?dryRun=true&dumpHelmValues=true";
+  const test = harness(false, base => async (path, init) => path === endpoint
+    ? Response.json({ helmValues: { defaults: "# from chart\nhangWatcher:\n  threshold: 45\n", overrides: "chartOverlay: from-site\n" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  const requests = () => test.calls.filter(call => call.path === endpoint);
+  await ready(() => expect(requests()).toHaveLength(1));
+  expect(requests()[0]).toMatchObject({ method: "POST", body: { model: "qwen3-8b", variant: "vllm-tp1-a100" } });
+  await input("固定副本数", "2");
+  await click("运行与资源");
+  await input("模型权重目录", "/weights/custom");
+  const yamlMode = control('[role="switch"]', "编辑 YAML");
+  expect(yamlMode.closest(".fleet-member-toolbar")).not.toBeNull();
+  expect(yamlMode.getAttribute("aria-checked")).toBe("false");
+  expect(container.querySelector('button[aria-label="编辑 YAML"]')).toBeNull();
+  expect(field("自定义配置")).toBeUndefined();
+  await click("编辑 YAML");
+  expect(yamlMode.getAttribute("aria-checked")).toBe("true");
+  expect(field("自定义配置")?.readOnly).toBe(false);
+  const pane = (name: string) => container.querySelector(`section[aria-label="${name}"]`)?.textContent;
+  expect(pane("默认配置")).toContain("# from chart");
+  expect(pane("最终配置")).toContain("from-site");
+  expect(pane("默认配置")).toContain("只读");
+  expect(pane("自定义配置")).toContain("可编辑");
+  expect(pane("最终配置")).toContain("只读");
+  expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+  expect(field("自定义配置")?.value).toContain("localPath: /weights/custom");
+  expect(field("自定义配置")?.value).not.toContain("hangWatcher");
+  await input("自定义配置", "replicaCount: 3\nmodel:\n  localPath: /weights/new\nserviceMonitor:\n  enabled: true\nhangWatcher:\n  threshold: 90\n");
+  await click("编辑 YAML");
+  expect(yamlMode.getAttribute("aria-checked")).toBe("false");
+  expect(field("模型权重目录")?.value).toBe("/weights/new");
+  await click("基础配置");
+  expect(field("固定副本数")?.value).toBe("3");
+  await input("固定副本数", "2");
+  await click("编辑 YAML");
+  expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+  expect(field("自定义配置")?.value).toContain("threshold: 90");
+  expect(requests()).toHaveLength(1);
+  await click("编辑 YAML");
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(request?.overrides).toMatchObject({ replicaCount: 2, serviceMonitor: { enabled: true } });
+  expect(request?.editsYAML).toContain("threshold: 90");
+  expect(request?.editsYAML).not.toContain("serviceMonitor");
+  expect(request?.editsYAML).not.toContain("replicaCount");
+});
+
+it("keeps the form usable when Helm defaults fail and restores the baseline when YAML keys are removed", async () => {
+  let attempts = 0;
+  const test = harness(false, base => async (path, init) => {
+    if (path.includes("/v2/compose?") && ++attempts === 1)
+      return Response.json({ error: "chart unavailable" }, { status: 502 });
+    return base(path, init);
+  });
+  await mount(test);
+  await configure();
+  await act(async () => scalingSwitch().click());
+  await input("最多副本", "3");
+  await click("编辑 YAML");
+  await ready(() => expect(container.textContent).toContain("chart unavailable"));
+  expect(field("自定义配置")?.value).toContain("maximumDeployment");
+  await click("加载 chart values");
+  await ready(() => expect(container.querySelector('section[aria-label="默认配置"]')?.textContent).toContain("serviceMonitor"));
+  expect(attempts).toBe(2);
+  await input("自定义配置", field("自定义配置")!.value.replace("value: 3", "value: 2"));
+  await click("编辑 YAML");
+  expect(field("最多副本")?.value).toBe("2");
+  await click("编辑 YAML");
+  await input("自定义配置", "");
+  await click("编辑 YAML");
+  expect(field("固定副本数")?.value).toBe("1");
+  expect(scalingSwitch().getAttribute("aria-checked")).toBe("false");
+  await click("编辑 YAML");
+  expect(parseValues(field("自定义配置")!.value)).toMatchObject({ replicaCount: 1, scaler: { enabled: false } });
+});
+
+it("keeps replica changes visible in custom YAML after returning to step two", async () => {
+  const test = harness();
+  await mount(test);
+  await configure();
+  await input("固定副本数", "2");
+  await click("上一步");
+  await configure();
+  expect(field("固定副本数")?.value).toBe("2");
+  await click("编辑 YAML");
+  expect(field("自定义配置")?.value).toContain("replicaCount: 2");
+});
+
+it("replaces default arrays verbatim in the YAML preview and Swiss request", async () => {
+  const defaults = [
+    "engine:", "  flags: [--base, --shared, --base]",
+    "  env:", "    - name: MODE", "      value: old-mode", "    - name: KEEP", "      value: keep-mode",
+    "tolerations:", "  - key: inherited", "    operator: Exists",
+    "untouched: [left, left]",
+  ].join("\n");
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "untouched: [from-site]\n" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const text = [
+    "engine:", "  flags: [--shared, --mine, --mine]",
+    "  env:", "    - name: MODE", "      value: new-mode", "    - name: ADD", "      value: add-mode",
+    "tolerations:", "  - key: custom", "    operator: Exists",
+    "  - operator: Exists", "    key: inherited",
+  ].join("\n");
+  await input("自定义配置", text);
+  const preview = () => container.querySelector('section[aria-label="最终配置"]')?.textContent ?? "";
+  await ready(() => expect(preview()).toContain("--mine"));
+  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--shared", "--mine", "--mine"]);
+  expect(preview().match(/inherited|custom/g)).toEqual(["custom", "inherited"]);
+  expect(preview().match(/(?:old|new|keep|add)-mode/g)).toEqual(["new-mode", "add-mode"]);
+  expect(preview()).toContain("from-site");
+  expect(field("自定义配置")?.value).toBe(text);
+  await click("编辑 YAML");
+  await click("编辑 YAML");
+  expect(field("自定义配置")?.value).not.toContain("--base");
+  expect(field("自定义配置")?.value).not.toContain("keep-mode");
+  expect(preview().match(/--base|--shared|--mine/g)).toEqual(["--shared", "--mine", "--mine"]);
+  await click("编辑 YAML");
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  const manual = parseValues(String(request?.editsYAML));
+  expect(manual.engine).toEqual({
+    flags: ["--shared", "--mine", "--mine"],
+    env: [{ name: "MODE", value: "new-mode" }, { name: "ADD", value: "add-mode" }],
+  });
+  expect(manual).not.toHaveProperty("untouched");
+  expect(manual).not.toHaveProperty("tolerations");
+  expect(request?.overrides).toMatchObject({ tolerations: [
+    { key: "custom", operator: "Exists" }, { key: "inherited", operator: "Exists" },
+  ] });
+});
+
+it("keeps one copy icon in each YAML header and copies only that pane's visible YAML", async () => {
+  const defaults = "# chart\nreplicaCount: 1\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const draft = "# custom\nreplicaCount: 2\n\nextra: true\n";
+  await input("自定义配置", draft);
+  const workspace = container.querySelector(".ms-wizard-yaml-workspace")!;
+  expect(workspace.textContent).not.toContain("复制自定义配置");
+  const icons = workspace.querySelectorAll<HTMLButtonElement>('section [role="toolbar"] button');
+  expect(icons).toHaveLength(3);
+  for (const icon of icons) {
+    expect(icon.querySelector("svg")).not.toBeNull();
+    expect(icon.getAttribute("aria-label")).toBe(icons[0].getAttribute("aria-label"));
+    expect(icon.closest(".ms-wizard-yaml-head")).not.toBeNull();
+  }
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  for (const icon of icons) await act(async () => icon.click());
+  const preview = clipboard.mock.calls[2][0];
+  expect(clipboard.mock.calls[0][0]).toBe(defaults);
+  expect(clipboard.mock.calls[1][0]).toBe(draft);
+  expect(preview).toContain("# chart\n");
+  expect(parseValues(preview)).toMatchObject({ replicaCount: 2, serviceId: "draft-member", extra: true });
+  for (const icon of [icons[0], icons[2]]) {
+    await act(() => icon.closest("section")!.querySelector<HTMLElement>('[role="switch"]')!.click());
+    await act(async () => icon.click());
+  }
+  expect(clipboard.mock.calls.slice(3).map(([yaml]) => yaml)).toEqual(["replicaCount: 1\n", preview.replace("# chart\n", "")]);
+  expect(field("自定义配置")?.value).toBe(draft);
+});
+
+it("hides comments independently in the two read-only YAML panes and uses visible lines for navigation and copy", async () => {
+  const defaults = "# chart\nengine:\n  # listener\n  port: 20 # default port\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const draft = "# keep me\nengine:\n  port: 30\n";
+  await input("自定义配置", draft);
+  const pane = (name: string) => container.querySelector<HTMLElement>(`section[aria-label="${name}"]`)!;
+  const toggle = (name: string) => act(() => pane(name).querySelector<HTMLElement>('[role="switch"]')!.click());
+  const left = pane("默认配置").querySelector("pre")!;
+  const right = pane("最终配置").querySelector("pre")!;
+  expect(pane("自定义配置").querySelector('[role="switch"]')).toBeNull();
+  expect(left.textContent).toContain("# listener");
+  expect(right.textContent).toContain("# listener");
+  await toggle("默认配置");
+  expect(left.textContent).not.toContain("#");
+  expect(right.textContent).toContain("# listener");
+  const rightPort = [...right.children].find(row => row.textContent?.includes("port: 30"))!;
+  vi.spyOn(rightPort, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 60, 100, 20));
+  left.children[1].lastElementChild!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  await ready(() => expect(right.scrollTop).toBe(60));
+  await toggle("最终配置");
+  await toggle("默认配置");
+  expect(left.textContent).toContain("# default port");
+  expect(right.textContent).not.toContain("#");
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  await act(async () => {
+    right.children[1].lastElementChild!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  });
+  expect(parseValues(clipboard.mock.calls[0][0])).toEqual({ engine: { port: 30 } });
+  await toggle("最终配置");
+  expect(right.textContent).toContain("# listener");
+  expect(field("自定义配置")?.value).toBe(draft);
+});
+
+function mockYamlLayout() {
+  const block = (name: string) => container.querySelector<HTMLPreElement>(`section[aria-label="${name}"] pre`)!;
+  const left = block("默认配置");
+  const right = block("最终配置");
+  const editor = field("自定义配置") as HTMLTextAreaElement;
+  const rows = block("自定义配置").firstElementChild!;
+  // Simulate the line layout that happy-dom does not calculate.
+  for (const pre of [left, right]) {
+    [...pre.children].forEach((row, i) => {
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, i * 20 - pre.scrollTop, 100, 20));
+    });
+  }
+  [...rows.children].forEach((row, i) => Object.defineProperty(row, "offsetTop", { value: i * 20 }));
+  const scrolls = () => [left.scrollTop, editor.scrollTop, right.scrollTop];
+  return { left, editor, right, scrolls };
+}
+
+it("searches all visible YAML keys once and jumps only in panes containing the selected path", async () => {
+  const defaults = "# chart\nsidecar:\n  port: 10\nengine:\n  # listener\n  port: 20\nchartOnly: true\n";
+  const overrides = "chartOnly: null\nsiteOnly: true\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const draft = "# note\nengine:\n  port: 30\ndraftOnly: null\n";
+  await input("自定义配置", draft);
+  const workspace = container.querySelector(".ms-wizard-yaml-workspace")!;
+  await act(() => workspace.querySelector<HTMLElement>('section[aria-label="默认配置"] [role="switch"]')!.click());
+  const { editor, scrolls } = mockYamlLayout();
+  const results = () => [...workspace.querySelectorAll<HTMLElement>('[role="option"]')];
+  const pick = (path: string) => act(() => results().find(option => option.textContent === path)!.click());
+
+  await input("搜索 key", "port");
+  expect(results().map(option => option.textContent)).toEqual(["sidecar.port", "engine.port"]);
+  await pick("engine.port");
+  expect(scrolls()).toEqual([60, 40, 100]);
+  expect(results()).toHaveLength(0);
+
+  await input("搜索 key", "only");
+  expect(results().map(option => option.textContent).sort()).toEqual(["chartOnly", "draftOnly", "siteOnly"]);
+  await pick("chartOnly");
+  expect(scrolls()).toEqual([80, 40, 100]);
+  await input("搜索 key", "draftOnly");
+  await pick("draftOnly");
+  expect(scrolls()).toEqual([80, 60, 100]);
+  await input("搜索 key", "siteOnly");
+  await act(() => { field("搜索 key")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(scrolls()).toEqual([80, 60, 120]);
+  expect(editor.value).toBe(draft);
+});
+
+it("locates YAML on single click and copies the clicked pane's branch on double click", async () => {
+  const defaults = [
+    "sidecar:", "  port: 10", "engine:", "  port: 20", "  onlyHere: true",
+    "env:", "  - name: A", "    value: one", "  - name: B", "    value: two",
+  ].join("\n");
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const text = "# note\nengine:\n  port: 30\nenv:\n  - name: B\n    value: changed\nextra: true\n";
+  await input("自定义配置", text);
+  const { left, editor, right, scrolls } = mockYamlLayout();
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const singleClick = (element: Element) => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    vi.advanceTimersByTime(300);
+  };
+  const doubleClick = (element: Element) => act(async () => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    vi.advanceTimersByTime(300);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    editor.scrollTop = 7;
+    editor.setSelectionRange(text.indexOf("port"), text.indexOf("port"));
+    singleClick(editor);
+    expect(scrolls()).toEqual([60, 7, 60]); // engine.port, not sidecar.port
+    singleClick(left.children[9].lastElementChild!); // env[name=B].value
+    expect(scrolls()).toEqual([60, 100, 140]);
+    expect(editor.selectionStart).toBe(text.indexOf("port"));
+    singleClick(right.children[4].lastElementChild!); // onlyHere is absent from the draft
+    expect(scrolls()).toEqual([80, 100, 140]);
+    const extra = [...right.children].find(row => row.textContent?.includes("extra: true"));
+    singleClick(extra!.lastElementChild!); // extra is absent from defaults
+    expect(scrolls()).toEqual([80, 120, 140]);
+    expect(clipboard).not.toHaveBeenCalled();
+
+    await doubleClick(left.children[3].lastElementChild!);
+    await doubleClick(editor);
+    await doubleClick(right.children[7].lastElementChild!);
+    editor.setSelectionRange(2, 2);
+    await doubleClick(editor); // comment
+    expect(clipboard.mock.calls.map(([yaml]) => parseValues(yaml))).toEqual([
+      { engine: { port: 20 } },
+      { engine: { port: 30 } },
+      { env: [{ name: "B", value: "changed" }] },
+    ]);
+    expect(container.textContent).toContain("已复制字段值和父级结构");
+    expect(scrolls()).toEqual([80, 120, 140]);
+    expect(editor.value).toBe(text);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("accepts custom arrays even when chart defaults are unavailable", async () => {
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ error: "chart unavailable" }, { status: 502 })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  await ready(() => expect(container.textContent).toContain("chart unavailable"));
+  await input("自定义配置", "extraArgs: [--mine, --mine]");
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(parseValues(String(request?.editsYAML)).extraArgs).toEqual(["--mine", "--mine"]);
+});
+
+it("does not append default peers to a form-generated list when editing another YAML key", async () => {
+  const defaults = "modelRoute:\n  nginx:\n    peers:\n      - use: chart-peer\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("访问与运行保障");
+  await input("后端并发上限", "24");
+  await click("编辑 YAML");
+  const generated = field("自定义配置")!.value;
+  expect(generated).toContain("maxConcurrency: 24");
+  await input("自定义配置", generated + "extraArgs: [--custom]\n");
+  const final = container.querySelector('section[aria-label="最终配置"]')!.textContent;
+  expect(final).toContain("maxConcurrency");
+  expect(final).not.toContain("chart-peer");
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(request?.overrides).toMatchObject({ modelRoute: { nginx: { peers: [
+    { use: "backend", maxConcurrency: 24 }, { use: "backend-svc" },
+  ] } } });
+});

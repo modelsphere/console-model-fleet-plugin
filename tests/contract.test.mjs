@@ -1466,3 +1466,15 @@ test("draft recomposition locks the current site's route bindings and lets final
     assert.equal(current.diff.planHash, current.planHash);
   }
 });
+
+test("step two loads Helm values with the Console Swiss dry-run route only", async () => {
+  const requests = [];
+  const helmValues = { defaults: "# chart\nreplicaCount: 1\n", overrides: "" };
+  const api = createConsoleApi(async (path, init) => {
+    requests.push([path, init.method, JSON.parse(init.body)]);
+    return Response.json({ helmValues });
+  });
+  const request = { model: "test", variant: "a100", version: "1.0.0" };
+  assert.deepEqual(await api.helmValues(request), helmValues);
+  assert.deepEqual(requests, [["/oapis/swiss.modelsphere.dev/v1alpha1/v2/compose?dryRun=true&dumpHelmValues=true", "POST", request]]);
+});

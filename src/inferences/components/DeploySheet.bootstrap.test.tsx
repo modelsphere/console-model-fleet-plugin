@@ -161,7 +161,7 @@ describe("DeploySheet bootstrap and compose flags", () => {
       const formFieldset = document.querySelector<HTMLFieldSetElement>("fieldset[aria-busy='true']");
       expect(formFieldset).not.toBeNull();
       expect(formFieldset?.disabled).toBe(true);
-      expect(findButton([en.deploy.fields.edits, zh.deploy.fields.edits]).disabled).toBe(true);
+      expect(findButton([en.deploy.overrides.editYaml, zh.deploy.overrides.editYaml]).disabled).toBe(true);
     });
 
     await act(async () => {

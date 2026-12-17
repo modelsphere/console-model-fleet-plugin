@@ -56,6 +56,11 @@ async function input(labels: string[], value: string) {
   });
 }
 
+async function openYamlEditor() {
+  await act(async () => button(sections.review).click());
+  await act(async () => button(zh.deploy.overrides.editYaml).click());
+}
+
 function fixture(pd = false) {
   const variant = {
     id: pd ? "sglang-pd" : "sglang-tp2",
@@ -445,10 +450,27 @@ describe("MemberConfigEditor", () => {
     },
   );
 
+  it("opens member review read-only and allows editing only after Edit YAML", async () => {
+    const { props } = fixture();
+    await mount(props);
+    const custom = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="自定义配置"]');
+    await act(async () => button(sections.review).click());
+    expect(custom()?.readOnly).toBe(true);
+    await act(async () => button(zh.deploy.overrides.editYaml).click());
+    expect(custom()?.readOnly).toBe(false);
+    expect(container.textContent).not.toContain("高级编辑");
+    expect(props.onDirtyChange).not.toHaveBeenCalledWith(true);
+    await input([zh.wizard.yaml.custom], "extraFlag: true");
+    await act(async () => button(sections.basics).click());
+    await act(async () => button(sections.review).click());
+    expect(custom()?.readOnly).toBe(true);
+    expect(custom()?.value).toContain("extraFlag: true");
+  });
+
   it("previews a dirty draft without saving it and delegates cancellation to the parent", async () => {
     const { props, compose, diff } = fixture();
     await mount(props);
-    await act(async () => button(sections.review).click());
+    await openYamlEditor();
     await input([zh.wizard.yaml.custom], "terminationGracePeriodSeconds: 90\n");
     await act(async () => button("生成预览").click());
     await vi.waitFor(() => expect(diff).toHaveBeenCalledTimes(1));
@@ -693,7 +715,7 @@ describe("MemberConfigEditor", () => {
   it("rejects YAML autoscaling for a fixed PD topology", async () => {
     const { props, compose } = fixture(true);
     await mount(props);
-    await act(async () => button(sections.review).click());
+    await openYamlEditor();
     await input(
       [zh.wizard.yaml.custom],
       "scaler:\n  enabled: true\n  minReplicas: 1\n  maxReplicas: 2\n",
@@ -751,7 +773,7 @@ describe("MemberConfigEditor", () => {
     await act(async () => button("编辑").click());
     await input(["image"], "registry.example/custom-sglang:2");
     await input([`cpu ${zh.deploy.fields.resourceColRequest}`], "3");
-    await act(async () => button(sections.review).click());
+    await openYamlEditor();
     await input([zh.wizard.yaml.custom], "env:\n  CUSTOM_SETTING: enabled\n");
     await act(async () => button("保存配置").click());
     await vi.waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
@@ -771,7 +793,7 @@ describe("MemberConfigEditor", () => {
   it("keeps Fleet identity and route overrides when editing custom YAML", async () => {
     const { props, compose } = fixture();
     await mount(props);
-    await act(async () => button(sections.review).click());
+    await openYamlEditor();
     await input(
       [en.wizard.yaml.custom, zh.wizard.yaml.custom],
       "terminationGracePeriodSeconds: 90\n",
@@ -794,7 +816,7 @@ describe("MemberConfigEditor", () => {
   it("updates card allocation after YAML changes the replica count", async () => {
     const { props } = fixture();
     await mount(props);
-    await act(async () => button(sections.review).click());
+    await openYamlEditor();
     await input([zh.wizard.yaml.custom], "replicaCount: 3\n");
     await act(async () => button(sections.scale).click());
     expect(
@@ -830,7 +852,7 @@ describe("MemberConfigEditor", () => {
       props.routeOverrides,
     ]);
     await mount(props);
-    await act(async () => button(sections.review).click());
+    await openYamlEditor();
     await input([en.wizard.yaml.custom, zh.wizard.yaml.custom], yaml);
     await act(async () => button("保存配置").click());
     await vi.waitFor(() =>

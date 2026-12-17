@@ -665,12 +665,44 @@ export interface MemberWeightAvailability {
   recommendedDownloadNodes: string[];
 }
 
+function allowedHostnamesFromAffinity(rawAffinity: unknown): Set<string> | undefined {
+  if (!isPlainRecord(rawAffinity) || !isPlainRecord(rawAffinity.nodeAffinity)) return undefined;
+  const req = rawAffinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution;
+  if (!isPlainRecord(req) || !Array.isArray(req.nodeSelectorTerms) || req.nodeSelectorTerms.length === 0) {
+    return undefined;
+  }
+  const union = new Set<string>();
+  for (const term of req.nodeSelectorTerms) {
+    if (!isPlainRecord(term) || !Array.isArray(term.matchExpressions)) return undefined;
+    const hostExprs = term.matchExpressions.filter(
+      (expr): expr is { key: string; operator: string; values?: unknown[] } =>
+        isPlainRecord(expr) && expr.key === "kubernetes.io/hostname" && expr.operator === "In" && Array.isArray(expr.values),
+    );
+    if (!hostExprs.length) return undefined;
+    // Multiple hostname In expressions within one term are ANDed.
+    let termHosts: Set<string> | undefined;
+    for (const expr of hostExprs) {
+      const vals = new Set(
+        (expr.values ?? []).filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()),
+      );
+      termHosts = termHosts ? new Set([...termHosts].filter((h) => vals.has(h))) : vals;
+    }
+    for (const h of termHosts ?? []) union.add(h);
+  }
+  return union;
+}
+
 /**
  * Extracts allowed kubernetes.io/hostname values from rendered plan values
- * (top-level nodeSelector and/or required nodeAffinity hostname expressions).
- * Returns undefined when no hostname restriction is present.
+ * (top-level nodeSelector and effective required nodeAffinity hostname expressions).
+ * When a PD role is provided, a non-empty pd.<role>.affinityReplace replaces the
+ * top-level affinity (matching the inference charts' _pod.tpl), while nodeSelector
+ * remains shared. Returns undefined when unrestricted, or an empty Set when contradictory.
  */
-export function allowedHostnamesFromPlanValues(values: Record<string, unknown> | undefined): Set<string> | undefined {
+export function allowedHostnamesFromPlanValues(
+  values: Record<string, unknown> | undefined,
+  role?: "prefill" | "decode",
+): Set<string> | undefined {
   if (!isPlainRecord(values)) return undefined;
   let allowed: Set<string> | undefined;
 
@@ -681,38 +713,17 @@ export function allowedHostnamesFromPlanValues(values: Record<string, unknown> |
     }
   }
 
-  if (isPlainRecord(values.affinity) && isPlainRecord(values.affinity.nodeAffinity)) {
-    const req = values.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution;
-    if (isPlainRecord(req) && Array.isArray(req.nodeSelectorTerms) && req.nodeSelectorTerms.length > 0) {
-      const union = new Set<string>();
-      let everyTermConstrained = true;
-      for (const term of req.nodeSelectorTerms) {
-        if (!isPlainRecord(term) || !Array.isArray(term.matchExpressions)) {
-          everyTermConstrained = false;
-          break;
-        }
-        const hostExprs = term.matchExpressions.filter(
-          (expr): expr is { key: string; operator: string; values?: unknown[] } =>
-            isPlainRecord(expr) && expr.key === "kubernetes.io/hostname" && expr.operator === "In" && Array.isArray(expr.values),
-        );
-        if (!hostExprs.length) {
-          everyTermConstrained = false;
-          break;
-        }
-        // Multiple hostname In expressions within one term are ANDed.
-        let termHosts: Set<string> | undefined;
-        for (const expr of hostExprs) {
-          const vals = new Set(
-            (expr.values ?? []).filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()),
-          );
-          termHosts = termHosts ? new Set([...termHosts].filter((h) => vals.has(h))) : vals;
-        }
-        for (const h of termHosts ?? []) union.add(h);
-      }
-      if (everyTermConstrained) {
-        allowed = allowed ? new Set([...allowed].filter((h) => union.has(h))) : union;
-      }
+  let effectiveAffinity: unknown = values.affinity;
+  if (role && isPlainRecord(values.pd)) {
+    const roleCfg = values.pd[role];
+    if (isPlainRecord(roleCfg) && isPlainRecord(roleCfg.affinityReplace) && Object.keys(roleCfg.affinityReplace).length > 0) {
+      effectiveAffinity = roleCfg.affinityReplace;
     }
+  }
+
+  const affinityHosts = allowedHostnamesFromAffinity(effectiveAffinity);
+  if (affinityHosts !== undefined) {
+    allowed = allowed ? new Set([...allowed].filter((h) => affinityHosts.has(h))) : affinityHosts;
   }
 
   return allowed;
@@ -796,10 +807,28 @@ export function assessMemberWeightAvailability(input: {
     const candidatePool = missingNodeObjs.filter((n) => freeOf(n) > 0);
     const fallbackPool = candidatePool.length > 0 ? candidatePool : missingNodeObjs;
     const accumulated: WeightCandidateNode[] = [...readyNodeObjs, ...downloadingNodeObjs];
+    let satisfied = false;
     for (const candidate of fallbackPool) {
       accumulated.push(candidate);
       recommendedDownloadNodes.push(candidate.name);
-      if (satisfies(accumulated)) break;
+      if (satisfies(accumulated)) {
+        satisfied = true;
+        break;
+      }
+    }
+    // Prune redundant picks in reverse order (preserving highest-free-GPU nodes)
+    // so an earlier unconstrained candidate is dropped once a pinned role's node
+    // already satisfies the whole topology.
+    if (satisfied && recommendedDownloadNodes.length > 1) {
+      for (let i = recommendedDownloadNodes.length - 1; i >= 0; i--) {
+        const candidateName = recommendedDownloadNodes[i];
+        const without = accumulated.filter((n) => n.name !== candidateName);
+        if (satisfies(without)) {
+          recommendedDownloadNodes.splice(i, 1);
+          const idx = accumulated.findIndex((n) => n.name === candidateName);
+          if (idx >= 0) accumulated.splice(idx, 1);
+        }
+      }
     }
   }
 

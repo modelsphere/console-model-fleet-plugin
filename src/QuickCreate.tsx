@@ -1,7 +1,7 @@
 import type { MemberConfigDraft, InferenceMemberConfigAdapter } from "./memberConfigTypes";
 import { DraftMemberConfigEditor } from "./inferences/components/MemberConfigEditor";
 import { stringify } from "yaml";
-import { canPlacePlanWeightTopology, derivePlanWeightTopology, syncCommonMemberConfig } from "./memberConfig";
+import { canPlacePlanWeightTopology, derivePlanWeightTopology } from "./memberConfig";
 import { parseValues } from "./inferences/override-yaml";
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import {
@@ -14,7 +14,6 @@ import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight
 import { buildExecutionSteps } from "./executionSteps";
 import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type ModelStoreConfig, type SwissNode, type SwissPlanRequest } from "./api";
 import {
-  allowedHostnamesFromPlanValues,
   assessMemberWeightAvailability,
   DEFAULT_MODEL_LABEL_PREFIX,
   deriveModelLabelFromLocalPath,
@@ -451,9 +450,6 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   onSelection: (id: string, selection: {recipeId?: string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
   const active = rows.find(({group}) => group.id === focused) ?? rows[0];
-  const [syncRevision, setSyncRevision] = useState(0);
-  const [synced, setSynced] = useState(false);
-  const [syncError, setSyncError] = useState("");
   const [showAllDownloads, setShowAllDownloads] = useState(false);
   const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
   const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
@@ -569,45 +565,21 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
       );
     };
   };
-  const toolbarActions = rows.length > 1 && <div className="fleet-member-sync"><Button type="button" size="sm" variant="outline" disabled={!drafts[active?.group.id]?.hasCommonChanges || rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error)} onClick={() => {
-        if (!active) return;
-        setSynced(false);
-        setSyncError("");
-        const source = drafts[active.group.id];
-        let updates: { groupId: string; draft: MemberConfigDraft }[];
-        try {
-          updates = rows.filter(({group}) => group.id !== active.group.id).map(({group}) => ({
-            groupId: group.id,
-            draft: syncCommonMemberConfig(source, drafts[group.id]),
-          }));
-        } catch (error) {
-          setSyncError(errorMessage(error));
-          return;
-        }
-        for (const update of updates) {
-          onDraft(update.groupId, update.draft);
-          onValidity(update.groupId, false);
-        }
-        setSyncRevision((revision) => revision + 1);
-        setSynced(true);
-      }}>同步通用配置</Button>{rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error) && <span>请等待所有成员加载完成，并修正配置错误后同步</span>}</div>;
   return <div className="fleet-parameter-panel">
     <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3><p>共 {rows.length} 组显卡 · 点击切换右侧配置对象</p></header>{rows.map(({group,recipe,selection,range,defaultCeiling}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
       <span className="fleet-member-card-row"><strong title={group.product}>{group.product}</strong><span className="fleet-member-card-count">{countRange(selection.minCards,selection.maxCards,defaultCeiling)} 卡 · {countRange(range.minReplicas,range.maxReplicas,defaultCeiling)} 实例</span></span>
       <span className="fleet-member-card-row"><span className="fleet-member-card-recipe" title={recipe.id}>{recipe.id}</span><span className="fleet-member-card-badges">{recipeInfo(model, recipe).optimized && <Badge variant="info">调优</Badge>}{recipeInfo(model, recipe).isDefault && <Badge variant="outline">默认</Badge>}{!!drafts[group.id]?.changedCount && <Badge variant="info">已改 {drafts[group.id].changedCount} 项</Badge>}</span></span>
     </button>)}</aside>
     <div className="fleet-member-editor">
-      {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
-      {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} modelStoreConfig={modelStoreConfig} clusterNodes={clusterNodes} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} modelStoreConfig={modelStoreConfig} clusterNodes={clusterNodes} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
 }
 
-function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, downloadedModels, modelStoreConfig, clusterNodes, toolbarActions, localPathHelper, onDraft, onValidity, onSelection}: {
-  api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; downloadedModels: DownloadedModelFile[]; modelStoreConfig?: ModelStoreConfig; clusterNodes: SwissNode[]; toolbarActions?: ReactNode;
+function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, downloadedModels, modelStoreConfig, clusterNodes, localPathHelper, onDraft, onValidity, onSelection}: {
+  api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; downloadedModels: DownloadedModelFile[]; modelStoreConfig?: ModelStoreConfig; clusterNodes: SwissNode[];
   localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   onDraft: (id: string,draft:MemberConfigDraft) => void; onValidity: (id:string,valid:boolean) => void; onSelection: (id:string,selection:{recipeId?:string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
@@ -615,6 +587,7 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
     loadContext: (signal) => api.loadDraftConfigContext!(model.catalog, model.name, active.recipe.id, active.recipe.version, signal),
     loadRecipeVersion: (catalog, name, variant, version, signal) => api.rawRecipeVersion!(catalog, name, variant, version, signal),
     listRecipeVersions: async (catalog, name, variant, signal) => (await api.recipeHistory(catalog, name, variant, signal)).revisions.map(({version}) => version),
+    helmValues: api.helmValues && ((request, signal) => api.helmValues!(request as unknown as SwissPlanRequest, signal)),
     compose: async (request, signal) => await api.compose(request as unknown as SwissPlanRequest, signal) as unknown as Record<string, unknown>,
     diff: async (hash, signal) => await api.diff(hash, signal) as unknown as Record<string, unknown>,
   }), [api, model.catalog, model.name, active?.recipe.id, active?.recipe.version]);
@@ -682,7 +655,7 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
       return undefined;
     };
   }, [prefill?.localPath, prefill?.modelKey, prefill?.labelPrefix, downloadedModels, modelStoreConfig, model, compatibleNodeNames, clusterNodes, active.group, active.recipe, currentSelection]);
-  return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={effectivePrefill} resolveModelLabel={resolveModelLabel} toolbarActions={toolbarActions} localPathHelper={localPathHelper}
+  return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={effectivePrefill} resolveModelLabel={resolveModelLabel} localPathHelper={localPathHelper}
     onDraftChange={(next) => onDraft(active.group.id,next)} onValidityChange={(valid) => onValidity(active.group.id,valid)} onSelectionChange={(selection) => onSelection(active.group.id,selection)}/>;
 }
 
@@ -1097,6 +1070,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   useEffect(() => {
     if (!needsInventory || !canCreate || !site?.allowDeploy || !selectedApi) return;
     const controller = new AbortController();
+    setModelStoreConfig(undefined);
+    setAllModelFiles([]);
     selectedApi.getModelStoreConfig?.(controller.signal).then((cfg) => {
       if (!controller.signal.aborted) setModelStoreConfig(cfg);
     }, () => {});
@@ -1683,7 +1658,10 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       const finalPath = planWeightPath(member.plan) || member.planRequest.localPath || "";
       if (!finalPath) continue;
       const finalValues = planValues(member.plan);
-      const allowedHostnames = allowedHostnamesFromPlanValues(finalValues);
+      const topology = derivePlanWeightTopology(finalValues, row.recipe);
+      if (topology.pods.some((pod) => pod.allowedHostnames !== undefined && pod.allowedHostnames.size === 0)) {
+        continue;
+      }
       const draftPinnedNode = drafts[row.group.id]?.capabilities?.pinnedNode?.name;
       const compatibleNodes = clusterNodes
         .filter((node) => {
@@ -1691,13 +1669,11 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
             return false;
           }
           if (draftPinnedNode && node.Name !== draftPinnedNode) return false;
-          if (allowedHostnames && !allowedHostnames.has(node.Name)) return false;
-          return true;
+          return topology.pods.some((pod) => pod.allowedHostnames === undefined || pod.allowedHostnames.has(node.Name!));
         })
         .map((node) => ({ name: node.Name!, gpus: node.GPUs, freeGpus: node.gpusFree }));
       if (!compatibleNodes.length) continue;
       const maxGpusPerNode = Math.max(...compatibleNodes.map((n) => n.gpus), 1);
-      const topology = derivePlanWeightTopology(finalValues, row.recipe);
       const neededNodes = Math.max(
         topology.minNodes,
         Math.ceil(topology.minCards / maxGpusPerNode),

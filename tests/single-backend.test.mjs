@@ -106,3 +106,45 @@ test("saved creation can move to the single backend only after account, site and
     assert.throws(() => bindSingleBackend(execution, { ...actor, [field]: value }, context, "east-id"), /不一致/);
   }
 });
+
+test("model-store operations are disabled on remote/proxied targets and enabled on local single-cluster targets", async () => {
+  const calls = [];
+  const transport = async (path) => {
+    calls.push(path);
+    if (path.endsWith("/config")) {
+      return Response.json({ modelDirs: ["/mnt/disk0/models"], labelPrefix: "model.modelsphere.dev", downloaderEnabled: true });
+    }
+    if (path.includes("/model-files")) {
+      return Response.json({ items: [] });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  for (const remote of [
+    target("gpu-west"),
+    target("default"),
+    target("read-only", { swissPrefix: "", canDeploy: false, canShutdown: false }),
+  ]) {
+    const scoped = createApi(transport).forTarget(remote);
+    const cfg = await scoped.getModelStoreConfig();
+    assert.deepEqual(cfg, { available: false, modelDirs: [], labelPrefix: "model.modelsphere.dev", downloaderEnabled: false });
+    assert.deepEqual(await scoped.listModelFiles(), []);
+    assert.deepEqual(await scoped.listDownloadedModels(), []);
+    await assert.rejects(
+      scoped.triggerModelDownload({ source: "modelscope", repo: "Qwen/Qwen3-8B", nodes: ["remote-0"], targetDir: "/mnt/disk0/models", targetSubdir: "Qwen/Qwen3-8B" }),
+      /model-store/,
+    );
+  }
+  assert.deepEqual(calls, []);
+
+  // Unscoped local API and single-cluster local target continue reaching the local model-store.
+  const localCfg = await createApi(transport).getModelStoreConfig();
+  assert.equal(localCfg.available, true);
+  assert.deepEqual(localCfg.modelDirs, ["/mnt/disk0/models"]);
+  const singleScopedCfg = await createApi(transport).forTarget({
+    id: "production", label: "生产", swissPrefix: "/oapis/swiss.modelsphere.dev/v1alpha1",
+    canDeploy: true, canShutdown: true,
+  }).getModelStoreConfig();
+  assert.equal(singleScopedCfg.available, true);
+  assert.equal(calls.length, 2);
+});

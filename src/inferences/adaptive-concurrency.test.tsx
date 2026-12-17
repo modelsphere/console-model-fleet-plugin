@@ -134,7 +134,7 @@ describe("assigned experiment arm upgrade", () => {
     const adaptive = html.indexOf('aria-label="自适应并发"');
     expect(adaptive).toBeGreaterThan(0);
     expect(html.lastIndexOf("</fieldset>", adaptive)).toBeGreaterThan(html.lastIndexOf("<fieldset", adaptive));
-    expect(html).toContain("覆盖 YAML");
+    expect(html).toContain("编辑 YAML");
     const switches = html.match(/<[^>]*role="switch"[^>]*>/g) ?? [];
     expect(switches.length).toBeGreaterThan(3);
     for (const control of switches) {

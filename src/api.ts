@@ -405,6 +405,7 @@ export interface FleetApi {
   rawRecipeVersion?(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<InferenceModelResponse>;
   memberRecipe(source: SwissPlan["source"], signal?: AbortSignal): Promise<MemberRecipe>;
   previewMember(input: CreateInput, selection: GroupSelection, group: GpuGroup, recipe: Recipe, memberId: string, release: string, routeOverrides?: WizardData["routeOverrides"]): Promise<MemberPreview>;
+  helmValues?(request: SwissPlanRequest, signal?: AbortSignal): Promise<{ defaults: string; overrides: string }>;
   compose(request: SwissPlanRequest | SwissUpgradeRequest, signal?: AbortSignal): Promise<SwissPlan>;
   diff(planHash: string, signal?: AbortSignal): Promise<SwissDiff>;
   install(member: MemberWrite & { applyWith: ApplyWith }, note: string): Promise<SwissApplyResult>;
@@ -560,6 +561,7 @@ const fleetTargets = `${fleetOAPIPrefix}/fleet-targets`;
 const legacyFleetPrefix = "/api/inference-fleets";
 const legacySwissPrefix = "/api/deploy";
 const consoleSwissPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1";
+const localModelStorePrefix = "/oapis/model-store.modelsphere.dev/v1alpha1/api/v1";
 const legacyTarget: FleetTarget = { id: "", label: "当前集群", swissPrefix: legacySwissPrefix, canDeploy: true, canShutdown: true };
 const fleetPath = (ns: string, name: string) =>
   `${fleetOAPIPrefix}/namespaces/${encodeURIComponent(ns)}/model-fleets/${encodeURIComponent(name)}`;
@@ -991,6 +993,10 @@ export function createConsoleApi(transport: Transport): FleetApi {
 export function createApi(transport: Transport, target: FleetTarget = legacyTarget): FleetApi {
   const { id, swissPrefix: deployPrefix, canDeploy } = target;
   const targetId = id || undefined;
+  // model-store is only exposed for the local Console cluster without a per-target
+  // proxy; fail closed on multi-target proxied scopes so remote node names never
+  // hit the local downloader or inherit local model-store labels.
+  const modelStorePrefix = !targetId || isSingleSwissPrefix(deployPrefix) ? localModelStorePrefix : undefined;
   const scopedFleetPath = (path: string) => `${path}${query({ target: targetId })}`;
   const releasePath = ({ namespace, release }: ReleaseReference) => `${deployPrefix}/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(release)}`;
   const modelPath = (model: string) => `${deployPrefix}/catalog/${encodeURIComponent(model)}`;
@@ -1332,6 +1338,13 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         applyWith,
       };
     },
+    async helmValues(body, signal) {
+      const response = await request<{ helmValues?: unknown }>(
+        `${deployPrefix}/v2/compose?dryRun=true&dumpHelmValues=true`, { body, signal },
+      );
+      return swissObject<{ defaults: string; overrides: string }>(response?.helmValues, "Helm values",
+        data => isText(data.defaults) && isString(data.overrides));
+    },
     compose,
     diff,
     install(member, note) {
@@ -1470,8 +1483,9 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         labelPrefix: "model.modelsphere.dev",
         downloaderEnabled: false,
       };
+      if (!modelStorePrefix) return fallback;
       try {
-        const res = await transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal });
+        const res = await transport(`${modelStorePrefix}/config`, { signal });
         if (!res.ok) return fallback;
         const cfg = await res.json() as {
           modelDirs?: unknown;
@@ -1497,10 +1511,11 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       }
     },
     async listModelFiles(signal) {
+      if (!modelStorePrefix) return [];
       try {
         const [filesResponse, configResponse] = await Promise.all([
-          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files", { signal }),
-          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal }).catch(() => null),
+          transport(`${modelStorePrefix}/model-files`, { signal }),
+          transport(`${modelStorePrefix}/config`, { signal }).catch(() => null),
         ]);
         if (!filesResponse.ok) return [];
         let labelPrefix = "model.modelsphere.dev";
@@ -1544,10 +1559,11 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       }
     },
     async listDownloadedModels(signal) {
+      if (!modelStorePrefix) return [];
       try {
         const [filesResponse, configResponse] = await Promise.all([
-          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files?state=ready", { signal }),
-          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal }).catch(() => null),
+          transport(`${modelStorePrefix}/model-files?state=ready`, { signal }),
+          transport(`${modelStorePrefix}/config`, { signal }).catch(() => null),
         ]);
         if (!filesResponse.ok) return [];
         let labelPrefix = "model.modelsphere.dev";
@@ -1591,7 +1607,10 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       }
     },
     async triggerModelDownload(input, signal) {
-      const response = await transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files", {
+      if (!modelStorePrefix) {
+        throw new ApiError("当前目标集群未配置独立的 model-store，暂不支持自动下载模型权重。", 400);
+      }
+      const response = await transport(`${modelStorePrefix}/model-files`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

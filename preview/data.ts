@@ -546,7 +546,15 @@ export function mockTransport(
         }
         const version = url.searchParams.get("version") ?? variant.version;
         if (!history.includes(version)) return error(404, "配方版本不存在");
-        return json({ model, schema: "v2", variant: { ...variant, version }, localPath: `${site.weightRoot}/${model.name}` });
+        return json({ model, schema: "v2", variant: { ...variant, version, values: { model: { gpus: variant.requires.gpus }, replicaCount: 1, image: { repository: "registry.example/engine", tag: "1" } } }, localPath: `${site.weightRoot}/${model.name}` });
+      }
+      case "v2": {
+        if (parts[3] !== "compose" || url.searchParams.get("dryRun") !== "true" || url.searchParams.get("dumpHelmValues") !== "true")
+          return error(400, "预览只支持读取 Helm values");
+        const request = body as SwissPlanRequest;
+        const variant = models.find(item => item.name === request.model)?.variants.find(item => item.id === request.variant);
+        if (!variant) return error(404, "配方不存在");
+        return json({ helmValues: { defaults: "replicaCount: 1\nserviceMonitor:\n  enabled: false\nimagePullSecrets:\n  - name: preview-registry\n", overrides: JSON.stringify({ model: { gpus: variant.requires.gpus, localPath: request.localPath } }) } });
       }
       case "plans": {
         if (!state.hasStore) return error(503, "Swiss 计划库暂不可用");

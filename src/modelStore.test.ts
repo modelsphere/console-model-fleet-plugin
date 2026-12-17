@@ -714,4 +714,158 @@ describe("resolveModelWeightLabel", () => {
       recommendedDownloadNodes: ["h100-2"],
     });
   });
+
+  it("preserves per-role PD hostname constraints when assessing capacity and selecting download nodes", () => {
+    const pinHost = (host: string | string[]) => ({
+      nodeAffinity: {
+        requiredDuringSchedulingIgnoredDuringExecution: {
+          nodeSelectorTerms: [
+            {
+              matchExpressions: [
+                { key: "kubernetes.io/hostname", operator: "In", values: Array.isArray(host) ? host : [host] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    // Disjoint non-colocated PD roles: prefill on host-a, decode on host-b (2 GPUs each, 8 free per node).
+    const disjointPlan = {
+      model: { gpus: 2 },
+      pd: {
+        enabled: true,
+        colocate: false,
+        prefill: { gpus: 2, size: 1, replicas: 1, affinityReplace: pinHost("host-a") },
+        decode: { gpus: 2, size: 1, replicas: 1, affinityReplace: pinHost("host-b") },
+      },
+    };
+    const disjointTopology = derivePlanWeightTopology(disjointPlan, { gpusPerNode: 2, nodes: 1 });
+    expect(disjointTopology.minNodes).toBe(2);
+    expect([...(disjointTopology.pods[0].allowedHostnames ?? [])]).toEqual(["host-a"]);
+    expect([...(disjointTopology.pods[1].allowedHostnames ?? [])]).toEqual(["host-b"]);
+
+    const allNodes = [
+      { name: "host-a", gpus: 8, freeGpus: 8 },
+      { name: "host-b", gpus: 8, freeGpus: 8 },
+      { name: "host-c", gpus: 8, freeGpus: 8 },
+    ];
+    expect(canPlacePlanWeightTopology(disjointTopology, [allNodes[0]])).toBe(false);
+    expect(canPlacePlanWeightTopology(disjointTopology, [allNodes[0], allNodes[1]])).toBe(true);
+
+    const eligibleNodes = allNodes.filter((node) =>
+      disjointTopology.pods.some((pod) => pod.allowedHostnames === undefined || pod.allowedHostnames.has(node.name)),
+    );
+    const missingBoth = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      files: [],
+      compatibleNodes: eligibleNodes,
+      neededNodes: disjointTopology.minNodes,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(disjointTopology, subset),
+    });
+    expect(missingBoth).toMatchObject({
+      status: "missing",
+      recommendedDownloadNodes: ["host-a", "host-b"],
+    });
+
+    const hostAReady = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      files: [
+        {
+          key: "Qwen-Qwen3-8B-a82fd547",
+          name: "Qwen/Qwen3-8B",
+          source: "Local",
+          node: "host-a",
+          state: "ready",
+          eligible: true,
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+        },
+      ],
+      compatibleNodes: eligibleNodes,
+      neededNodes: disjointTopology.minNodes,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(disjointTopology, subset),
+    });
+    expect(hostAReady).toMatchObject({
+      status: "insufficient",
+      readyNodes: ["host-a"],
+      recommendedDownloadNodes: ["host-b"],
+    });
+
+    // Non-empty affinityReplace replaces top-level affinity (does not intersect); null/empty inherits top-level.
+    const replaced = {
+      affinity: pinHost("host-a"),
+      pd: {
+        enabled: true,
+        colocate: false,
+        prefill: { gpus: 2, affinityReplace: null },
+        decode: { gpus: 2, affinityReplace: pinHost("host-b") },
+      },
+    };
+    expect([...(allowedHostnamesFromPlanValues(replaced, "prefill") ?? [])]).toEqual(["host-a"]);
+    expect([...(allowedHostnamesFromPlanValues(replaced, "decode") ?? [])]).toEqual(["host-b"]);
+
+    // Top-level nodeSelector remains shared with affinityReplace, so a mismatch yields an empty allowlist.
+    const contradictory = {
+      nodeSelector: { "kubernetes.io/hostname": "host-a" },
+      pd: {
+        enabled: true,
+        colocate: false,
+        prefill: { gpus: 2 },
+        decode: { gpus: 2, affinityReplace: pinHost("host-b") },
+      },
+    };
+    expect(allowedHostnamesFromPlanValues(contradictory, "decode")?.size).toBe(0);
+    expect(canPlacePlanWeightTopology(derivePlanWeightTopology(contradictory, { gpusPerNode: 2, nodes: 1 }), allNodes)).toBe(false);
+
+    // Reverse pruning drops earlier unconstrained nodes when the pinned role's node already satisfies both roles.
+    const mixedTopology = derivePlanWeightTopology(
+      {
+        model: { gpus: 2 },
+        pd: {
+          enabled: true,
+          colocate: false,
+          prefill: { gpus: 4 },
+          decode: { gpus: 2, affinityReplace: pinHost("host-c") },
+        },
+      },
+      { gpusPerNode: 2, nodes: 1 },
+    );
+    const mixedNodes = [
+      { name: "host-a", gpus: 8, freeGpus: 8 },
+      { name: "host-b", gpus: 8, freeGpus: 4 },
+      { name: "host-c", gpus: 8, freeGpus: 6 },
+    ];
+    const mixedAssessment = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      files: [],
+      compatibleNodes: mixedNodes,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(mixedTopology, subset),
+    });
+    expect(mixedAssessment?.recommendedDownloadNodes).toEqual(["host-c"]);
+
+    // Overlapping constrained roles require MRV placement ordering (decode on host-b, prefill on host-a).
+    const overlapTopology = derivePlanWeightTopology(
+      {
+        model: { gpus: 4 },
+        pd: {
+          enabled: true,
+          colocate: false,
+          prefill: { gpus: 4, affinityReplace: pinHost(["host-a", "host-b"]) },
+          decode: { gpus: 4, affinityReplace: pinHost(["host-b", "host-c"]) },
+        },
+      },
+      { gpusPerNode: 4, nodes: 1 },
+    );
+    expect(
+      canPlacePlanWeightTopology(overlapTopology, [
+        { name: "host-a", gpus: 4, freeGpus: 4 },
+        { name: "host-b", gpus: 4, freeGpus: 4 },
+      ]),
+    ).toBe(true);
+    // Unnamed node cannot satisfy a hostname-constrained pod.
+    expect(canPlacePlanWeightTopology(overlapTopology, [{ gpus: 8, freeGpus: 8 }])).toBe(false);
+  });
 });

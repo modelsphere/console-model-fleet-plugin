@@ -4,7 +4,7 @@ import { stringify as stringifyDraftYaml } from "yaml";
 import { mergeValues, parseValues } from "./inferences/override-yaml";
 import type { InferenceMemberConfigSaveResult } from "./memberConfigTypes";
 import { parsePdSpec, planValues, validateMemberPlan, type SwissDiff, type SwissPlan, type SwissPlanRequest } from "./api";
-import { withModelLabelNodeAffinity, withoutModelLabelNodeAffinity } from "./modelStore";
+import { allowedHostnamesFromPlanValues, withModelLabelNodeAffinity, withoutModelLabelNodeAffinity } from "./modelStore";
 import { type GpuGroup, type MemberPreview, type Preview, type Recipe } from "./creation";
 
 /** Validate engine capabilities against effective values, including hand-written YAML. */
@@ -23,9 +23,12 @@ export function validateMemberCapabilities(values: Record<string, unknown>, char
 }
 
 export interface PlanWeightPodRequirement {
+  role?: "prefill" | "decode";
   cards: number;
   count: number;
   distinct: number;
+  /** Effective kubernetes.io/hostname allowlist (undefined = unrestricted, empty Set = unsatisfiable). */
+  allowedHostnames?: ReadonlySet<string>;
 }
 
 export interface PlanWeightTopology {
@@ -55,17 +58,35 @@ export function derivePlanWeightTopology(
   const pd = parsePdSpec(values);
   const gpus = positive(model?.gpus, recipe.gpusPerNode);
   const nodes = positive(lws?.enabled === true ? lws.size : model?.size, recipe.nodes);
-  let pods: PlanWeightPodRequirement[] = [{ cards: gpus, count: nodes, distinct: nodes }];
+  const topAllowed = allowedHostnamesFromPlanValues(values);
+  let pods: PlanWeightPodRequirement[] = [{
+    cards: gpus,
+    count: nodes,
+    distinct: nodes,
+    ...(topAllowed !== undefined ? { allowedHostnames: topAllowed } : {}),
+  }];
   if (pd) {
-    const roles = ["prefill", "decode"].map((role) => {
+    const roles = (["prefill", "decode"] as const).map((role) => {
       const settings = (pdValues?.[role] ?? {}) as Record<string, unknown>;
       const cards = positive(settings.gpus, gpus);
       const size = positive(settings.size, 1);
       const replicas = positive(settings.replicas, 1);
-      return { cards, count: size * replicas, distinct: size };
+      const allowedHostnames = pd.colocate ? topAllowed : allowedHostnamesFromPlanValues(values, role);
+      return {
+        role,
+        cards,
+        count: size * replicas,
+        distinct: size,
+        ...(allowedHostnames !== undefined ? { allowedHostnames } : {}),
+      };
     });
     pods = pd.colocate
-      ? [{ cards: roles.reduce((total, role) => total + role.cards * role.count, 0), count: 1, distinct: 1 }]
+      ? [{
+          cards: roles.reduce((total, role) => total + role.cards * role.count, 0),
+          count: 1,
+          distinct: 1,
+          ...(topAllowed !== undefined ? { allowedHostnames: topAllowed } : {}),
+        }]
       : roles;
   }
   const scaler = values.scaler as Record<string, unknown> | undefined;
@@ -74,35 +95,130 @@ export function derivePlanWeightTopology(
   const bounds = replicaBounds(values);
   const minReplicas = positive(scaling ? bounds.min : fixedReplicas, 1);
   const cardsPerReplica = pods.reduce((total, pod) => total + pod.cards * pod.count, 0);
+  // Pairwise-disjoint constrained roles (e.g. prefill on A, decode on B) require distinct hosts.
+  let disjointMinNodes = 0;
+  const claimedHosts = new Set<string>();
+  const constrainedPods = pods
+    .filter((pod): pod is PlanWeightPodRequirement & { allowedHostnames: ReadonlySet<string> } =>
+      pod.allowedHostnames !== undefined && pod.allowedHostnames.size > 0)
+    .sort((a, b) => a.allowedHostnames.size - b.allowedHostnames.size);
+  for (const pod of constrainedPods) {
+    let overlaps = false;
+    for (const host of pod.allowedHostnames) {
+      if (claimedHosts.has(host)) { overlaps = true; break; }
+    }
+    if (!overlaps) {
+      disjointMinNodes += pod.distinct;
+      for (const host of pod.allowedHostnames) claimedHosts.add(host);
+    }
+  }
   return {
     pods,
     minReplicas,
     minCards: cardsPerReplica * minReplicas,
-    minNodes: Math.max(1, ...pods.map((pod) => pod.distinct)),
+    minNodes: Math.max(1, disjointMinNodes, ...pods.map((pod) => pod.distinct)),
     minCardsPerNode: Math.max(1, Math.min(...pods.map((pod) => pod.cards))),
   };
 }
 
-/** Check whether a candidate node subset has enough free GPUs to place the plan's minimum topology. */
+/** Check whether a candidate node subset has enough free GPUs and matching hostnames to place the plan's minimum topology. */
 export function canPlacePlanWeightTopology(
   topology: PlanWeightTopology,
-  nodes: readonly { gpus: number; freeGpus?: number }[],
+  nodes: readonly { name?: string; gpus: number; freeGpus?: number }[],
 ): boolean {
   if (!nodes.length) return false;
   const available = nodes.map((node) => (typeof node.freeGpus === "number" ? Math.max(0, node.freeGpus) : node.gpus));
-  for (const pod of [...topology.pods].sort((a, b) => b.cards - a.cards)) {
+  const units: { cards: number; distinct: number; allowed?: ReadonlySet<string> }[] = [];
+  for (const pod of topology.pods) {
+    if (pod.allowedHostnames !== undefined && pod.allowedHostnames.size < pod.distinct) return false;
     const groups = (pod.count * topology.minReplicas) / pod.distinct;
     for (let instance = 0; instance < groups; instance++) {
-      const candidates = available
-        .map((cards, index) => ({ cards, index }))
-        .filter(({ cards }) => cards >= pod.cards)
-        .sort((a, b) => (pod.distinct > 1 ? b.cards - a.cards : a.cards - b.cards))
-        .slice(0, pod.distinct);
-      if (candidates.length !== pod.distinct) return false;
-      for (const candidate of candidates) available[candidate.index] -= pod.cards;
+      units.push({ cards: pod.cards, distinct: pod.distinct, allowed: pod.allowedHostnames });
     }
   }
-  return true;
+  if (!units.length) return true;
+  const totalFree = available.reduce((sum, cards) => sum + cards, 0);
+  const totalRequired = units.reduce((sum, unit) => sum + unit.cards * unit.distinct, 0);
+  if (totalFree < totalRequired) return false;
+
+  const used = new Array<boolean>(units.length).fill(false);
+  let budget = 10_000;
+
+  const eligibleFor = (unit: { cards: number; allowed?: ReadonlySet<string> }): number[] => {
+    const indices: number[] = [];
+    for (let i = 0; i < nodes.length; i++) {
+      if (available[i] < unit.cards) continue;
+      if (unit.allowed !== undefined && (!nodes[i].name || !unit.allowed.has(nodes[i].name!))) continue;
+      indices.push(i);
+    }
+    return indices;
+  };
+
+  const search = (remaining: number): boolean => {
+    if (remaining === 0) return true;
+    // Choose the remaining unit with fewest eligible nodes (MRV), breaking ties by cards and distinct count.
+    let bestIdx = -1;
+    let bestEligible: number[] | undefined;
+    for (let i = 0; i < units.length; i++) {
+      if (used[i]) continue;
+      const eligible = eligibleFor(units[i]);
+      if (eligible.length < units[i].distinct) return false;
+      if (
+        bestIdx === -1 ||
+        eligible.length < bestEligible!.length ||
+        (eligible.length === bestEligible!.length &&
+          (units[i].cards > units[bestIdx].cards ||
+            (units[i].cards === units[bestIdx].cards && units[i].distinct > units[bestIdx].distinct)))
+      ) {
+        bestIdx = i;
+        bestEligible = eligible;
+      }
+    }
+    const unit = units[bestIdx];
+    const contention = (nodeIdx: number) => {
+      const name = nodes[nodeIdx].name;
+      if (!name) return 0;
+      let count = 0;
+      for (let i = 0; i < units.length; i++) {
+        if (!used[i] && i !== bestIdx && units[i].allowed?.has(name)) count++;
+      }
+      return count;
+    };
+    bestEligible!.sort(
+      (a, b) =>
+        contention(a) - contention(b) ||
+        (unit.distinct > 1 ? available[b] - available[a] : available[a] - available[b]) ||
+        a - b,
+    );
+    used[bestIdx] = true;
+    const chosen: number[] = [];
+    const tryCombos = (start: number): boolean => {
+      if (chosen.length === unit.distinct) {
+        for (const idx of chosen) available[idx] -= unit.cards;
+        const ok = search(remaining - 1);
+        for (const idx of chosen) available[idx] += unit.cards;
+        return ok;
+      }
+      if (budget <= 0) return false;
+      const need = unit.distinct - chosen.length;
+      for (let i = start; i <= bestEligible!.length - need; i++) {
+        budget--;
+        chosen.push(bestEligible![i]);
+        if (tryCombos(i + 1)) {
+          chosen.pop();
+          return true;
+        }
+        chosen.pop();
+        if (budget <= 0) return false;
+      }
+      return false;
+    };
+    const ok = tryCombos(0);
+    used[bestIdx] = false;
+    return ok;
+  };
+
+  return search(units.length);
 }
 
 /** Project the final composed layers, so YAML and the native editor share one acceptance boundary. */

@@ -1,7 +1,6 @@
 import type { MemberReplicaBudget, memberCardCounts } from "../member-config";
 import { countRange, replicaBounds } from "../../replicaBounds";
-import { CopyButton } from "@modelsphere/plugin-sdk";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -9,6 +8,7 @@ import {
   Button,
   Checkbox,
   CodeBlock,
+  CodeToolbar,
   FieldInput,
   FieldSelect,
   FilterSelect,
@@ -63,10 +63,11 @@ import {
   topologyKindOf,
   type KvCacheTier,
 } from "@inferences/inference-wizard-lib";
-import { computedYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml } from "@inferences/override-yaml";
+import { computedYaml, fieldYaml, mergeValues, parseValues, readYaml, searchYamlFields, valuesYaml, withoutYamlComments } from "@inferences/override-yaml";
 import { RecoveryFields } from "./RecoveryFields";
 import type { RecoverySettings } from "../recovery";
 import { KeySearch } from "./KeySearch";
+import { jumpInBlock, yamlClickPosition } from "./yamlNavigation";
 import { YamlTextarea, type YamlTextareaHandle } from "./YamlTextarea";
 import type { HelmValuesSource } from "./OverrideYaml";
 
@@ -1450,26 +1451,74 @@ export function WizardOperationsStep({
   );
 }
 
-export function WizardYamlWorkspace({
-  draft,
-  onDraftChange,
-  source,
-  engine,
-  chartLabel,
-}: {
-  draft: string;
-  onDraftChange: (text: string) => void;
-  source?: HelmValuesSource;
-  engine: string;
-  chartLabel: string;
+type YamlPane = "defaults" | "custom" | "final";
+
+function useYamlView(yaml: string) {
+  const [hideComments, setHideComments] = useState(false);
+  const text = useMemo(() => hideComments ? withoutYamlComments(yaml) : yaml, [hideComments, yaml]);
+  return { text, hideComments, setHideComments };
+}
+
+function YamlPaneHeader({ title, value, editable = false, children }: {
+  title: string;
+  value?: string;
+  editable?: boolean;
+  children?: ReactNode;
 }) {
   const t = useT();
+  return (
+    <div className="ms-wizard-yaml-head">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium">{title}</span>
+          <Badge variant={editable ? "info" : "outline"}>{t(editable ? "wizard.yaml.editable" : "deploy.overrides.readOnly")}</Badge>
+        </div>
+        {children}
+      </div>
+      {value !== undefined && <CodeToolbar value={value} className="ml-1 shrink-0" />}
+    </div>
+  );
+}
+
+function ReadOnlyYamlHeader({ title, view }: { title: string; view: ReturnType<typeof useYamlView> }) {
+  const t = useT();
+  const id = useId();
+  return (
+    <YamlPaneHeader title={title} value={view.text || undefined}>
+      <div className="flex items-center gap-2">
+        <label htmlFor={id} className="cursor-pointer text-xs">{t("wizard.yaml.hideComments")}</label>
+        <Switch id={id} size="sm" aria-label={t("wizard.yaml.hideComments")} checked={view.hideComments} onCheckedChange={view.setHideComments} />
+      </div>
+    </YamlPaneHeader>
+  );
+}
+
+export function WizardYamlWorkspace({
+  initiallyEditing = false,
+  draft,
+  onDraftChange,
+  onCopyField,
+  onRetry,
+  source,
+}: {
+  initiallyEditing?: boolean;
+  draft: string;
+  onDraftChange: (text: string) => void;
+  onCopyField: (yaml: string) => void;
+  onRetry?: () => void;
+  source?: HelmValuesSource;
+}) {
+  const t = useT();
+  const [editing, setEditing] = useState(initiallyEditing);
   const editorRef = useRef<YamlTextareaHandle>(null);
+  const defaultsRef = useRef<HTMLElement>(null);
+  const finalRef = useRef<HTMLElement>(null);
+  const pendingClick = useRef<ReturnType<typeof setTimeout>>(undefined);
   const parsed = useMemo(() => readYaml(draft), [draft]);
 
   const defaultText = source?.data?.defaults ?? "";
   const finalPreview = useMemo(() => {
-    if (!source?.data) return { text: draft, error: parsed.error };
+    if (!source?.data) return { text: "", error: parsed.error };
     if (parsed.error || !parsed.values) return { text: "", error: parsed.error };
     try {
       const merged = valuesYaml(mergeValues(parseValues(source.data.overrides), parsed.values));
@@ -1477,41 +1526,79 @@ export function WizardYamlWorkspace({
     } catch (err) {
       return { text: "", error: err instanceof Error ? err.message : String(err) };
     }
-  }, [source?.data, draft, parsed]);
+  }, [source?.data, parsed]);
 
-  const keys = useMemo(() => (parsed.keys.length ? parsed.keys : keyLines(defaultText)), [parsed.keys, defaultText]);
+  // Search, navigation and copying use the same line numbers as the visible code.
+  const defaultView = useYamlView(defaultText);
+  const finalView = useYamlView(finalPreview.text);
+  const defaults = useMemo(() => readYaml(defaultView.text), [defaultView.text]);
+  // Parse the full preview only when navigating or searching, never on
+  // every keystroke in the custom editor.
+  const panes = useMemo(() => {
+    let preview: ReturnType<typeof readYaml> | undefined;
+    return {
+      defaults,
+      custom: parsed,
+      get final() { return preview ??= readYaml(finalView.text); },
+    };
+  }, [defaults, parsed, finalView.text]);
+  useEffect(() => () => clearTimeout(pendingClick.current), [defaultView.text, draft, finalView.text]);
+
+  function locate(id: string, sourcePane?: YamlPane) {
+    clearTimeout(pendingClick.current);
+    for (const pane of ["defaults", "custom", "final"] as const) {
+      if (pane === sourcePane) continue;
+      const match = panes[pane].keys.findLast(key => key.id === id);
+      if (!match) continue;
+      if (pane === "custom") editorRef.current?.jumpTo(match.line, false);
+      else jumpInBlock(pane === "defaults" ? defaultsRef.current : finalRef.current, match.line);
+    }
+  }
+
+  function paneEvents(pane: YamlPane) {
+    const handle = (event: MouseEvent<HTMLElement>) => {
+      clearTimeout(pendingClick.current);
+      if (event.type === "click" && event.detail > 1) return;
+      const position = yamlClickPosition(event.target);
+      if (!position) return;
+      const source = panes[pane];
+      const onLine = source.keys.filter(key => key.line === position.line);
+      const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
+      if (!field) return;
+      if (event.type === "dblclick") {
+        if (source.values) onCopyField(fieldYaml(source.values, field));
+        return;
+      }
+      // A double-click starts with a click. Leave the other panes in place
+      // while the user copies a field, and keep native textarea selection.
+      pendingClick.current = setTimeout(() => locate(field.id, pane), 250);
+    };
+    return { onClick: handle, onDoubleClick: handle };
+  }
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
-          <p className="text-xs text-muted-foreground">{t("wizard.yaml.description")}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge variant="info">{engine || "-"}</Badge>
-          <Badge variant="outline">{chartLabel || "-"}</Badge>
-        </div>
-      </div>
-
-      <KeySearch keys={keys} onJump={(line) => editorRef.current?.jumpTo(line)} />
+    <div className="ms-wizard-yaml-workspace flex flex-col gap-3">
+      <KeySearch
+        search={query => searchYamlFields([panes.defaults.keys, panes.custom.keys, panes.final.keys], query)}
+        onJump={key => locate(key.path)}
+      />
 
       {(parsed.error || source?.error) && (
         <Alert variant="destructive">
           <TriangleAlert />
-          <AlertDescription>{parsed.error ?? source?.error?.message}</AlertDescription>
+          <AlertDescription>
+            {parsed.error ?? source?.error?.message}
+            {source?.error && onRetry && <Button size="xs" variant="outline" onClick={onRetry}>{t("deploy.overrides.load")}</Button>}
+          </AlertDescription>
         </Alert>
       )}
 
       <div className="ms-wizard-yaml-grid">
-        <section className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")}>
-          <div className="ms-wizard-yaml-head">
-            <span className="text-xs font-medium">{t("wizard.yaml.defaults")}</span>
-            <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
-          </div>
+        <section ref={defaultsRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")} {...paneEvents("defaults")}>
+          <ReadOnlyYamlHeader title={t("wizard.yaml.defaults")} view={defaultView} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {defaultText ? (
-              <CodeBlock language="yaml" lineNumbers value={defaultText} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
+              <CodeBlock language="yaml" lineNumbers toolbar={false} value={defaultView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
               <p className="p-3 text-xs text-muted-foreground">
                 {source?.loading ? t("deploy.overrides.loading") : t("deploy.overrides.notLoaded")}
@@ -1520,33 +1607,34 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")}>
-          <div className="ms-wizard-yaml-head">
-            <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
-            <div className="flex items-center gap-2"><Badge variant="info">{t("wizard.yaml.editable")}</Badge><CopyButton text={draft} label="复制自定义配置" /></div>
-          </div>
-          <div className="flex min-h-0 flex-1 p-2">
+        <section className="ms-wizard-yaml-pane" data-editable={editing} aria-label={t("wizard.yaml.custom")} {...paneEvents("custom")}>
+          <YamlPaneHeader title={t("wizard.yaml.custom")} value={draft} editable={editing}>
+            {!editing && (
+              <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
+                {t("deploy.overrides.editYaml")}
+              </Button>
+            )}
+          </YamlPaneHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <YamlTextarea
               ref={editorRef}
+              lineNumbers
               aria-label={t("wizard.yaml.custom")}
               invalid={Boolean(parsed.error)}
               value={draft}
-              onChange={onDraftChange}
-              className="min-h-0 flex-1"
+              onChange={editing ? onDraftChange : undefined}
+              className="min-h-0 flex-1 rounded-none border-0"
             />
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")}>
-          <div className="ms-wizard-yaml-head">
-            <span className="text-xs font-medium">{t("wizard.yaml.final")}</span>
-            <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
-          </div>
+        <section ref={finalRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")} {...paneEvents("final")}>
+          <ReadOnlyYamlHeader title={t("wizard.yaml.final")} view={finalView} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {finalPreview.text ? (
-              <CodeBlock language="yaml" lineNumbers value={finalPreview.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
+              <CodeBlock language="yaml" lineNumbers toolbar={false} value={finalView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
-              <p className="p-3 text-xs text-muted-foreground">{t("wizard.yaml.fixToPreview")}</p>
+              <p className="p-3 text-xs text-muted-foreground">{source?.data ? t("wizard.yaml.fixToPreview") : t(source?.loading ? "deploy.overrides.loading" : "deploy.overrides.notLoaded")}</p>
             )}
           </div>
         </section>

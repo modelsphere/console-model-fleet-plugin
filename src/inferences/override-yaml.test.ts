@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys } from "./override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, searchYamlFields, withoutYamlComments } from "./override-yaml";
 
 const defaults = `# Engine replicas.
 replicaCount: 1
@@ -89,9 +89,31 @@ describe("override YAML", () => {
   });
 });
 
+describe("withoutYamlComments", () => {
+  it("hides standalone and trailing comments while keeping hashes inside values", () => {
+    const text = [
+      "# head", "engine: # defaults", "  # note", "  tag: 'v1 # stable'  # version",
+      '  flags: ["#debug", # flag', "    https://example.org/#part]", "  script: | # script",
+      "    #!/bin/sh", "    echo hello # shell comment", "  enabled: true # end",
+    ].join("\r\n");
+    const shown = withoutYamlComments(text);
+    expect(shown).toBe([
+      "engine:", "  tag: 'v1 # stable'", '  flags: ["#debug",', "    https://example.org/#part]",
+      "  script: |", "    #!/bin/sh", "    echo hello # shell comment", "  enabled: true",
+    ].join("\n"));
+    expect(parseValues(shown)).toEqual(parseValues(text));
+  });
+
+  it("preserves trailing newlines in multiline values adjacent to comment-only lines", () => {
+    const text = "a: |+\n  hello\n# note\n\nb: >+\n  world\n\n# end";
+    expect(parseValues(withoutYamlComments(text))).toEqual(parseValues(text));
+    expect(withoutYamlComments("# nothing\n# else")).toBe("");
+  });
+});
+
 describe("keyLines", () => {
   it("finds every key's line, list items by index", () => {
-    expect(keyLines("# top\nimage:\n  tag: v1\nlist:\n  - name: a\n  - name: b\n")).toEqual([
+    expect(keyLines("# top\nimage:\n  tag: v1\nlist:\n  - name: a\n  - name: b\n")).toMatchObject([
       { path: "image", line: 1 }, { path: "image.tag", line: 2 }, { path: "list", line: 3 },
       { path: "list[0].name", line: 4 }, { path: "list[1].name", line: 5 },
     ]);
@@ -99,6 +121,37 @@ describe("keyLines", () => {
 
   it("keeps the keys before a syntax error", () => {
     expect(keyLines("a: 1\nb: [\n").map((k) => k.path)).toContain("a");
+  });
+
+  it("distinguishes literal keys, nested keys and inline fields in reordered named lists", () => {
+    const keys = keyLines("a.b: 1\na: {b: 2}\nenv: [{name: A, value: 1}, {name: B, value: 2}]");
+    expect(keys[0].id).not.toBe(keys[2].id);
+    expect(keys[2]).toMatchObject({ line: 1, column: 4 });
+    const value = keyLines("env:\n  - name: B\n    value: 3").at(-1)!;
+    expect(value.id).toBe(keys.at(-1)!.id);
+    expect(value.id).not.toBe(keys.find(k => k.path === "env[0].value")!.id);
+  });
+});
+
+describe("fieldYaml", () => {
+  it("copies only the selected subtree with exact parent keys and scalar types", () => {
+    const { values, keys } = readYaml('pod:\n  "a.b": {enabled: false, count: 0, tag: "01", unset: null}\n  extra: remove\nother: remove');
+    const copy = (path: string) => parseValues(fieldYaml(values!, keys.find(k => k.path === path)!));
+    expect(copy("pod.a.b")).toEqual({ pod: { "a.b": { enabled: false, count: 0, tag: "01", unset: null } } });
+    expect(copy("pod.a.b.count")).toEqual({ pod: { "a.b": { count: 0 } } });
+    expect(copy("pod.a.b.unset")).toEqual({ pod: { "a.b": { unset: null } } });
+  });
+
+  it("keeps the selected list entry and its named parents without copying unrelated fields", () => {
+    const { values, keys } = readYaml([
+      "containers:", "  - name: first", "  - name: second", "    image: omit",
+      "    env:", "      - name: A", "      - name: B", "        value: |", "          one", "          two",
+      "    ports:", "      - port: 80", "      - port: 443",
+    ].join("\n"));
+    const copy = (path: string) => parseValues(fieldYaml(values!, keys.find(k => k.path === path)!));
+    expect(copy("containers[1].env[1].value")).toEqual({ containers: [{ name: "second", env: [{ name: "B", value: "one\ntwo\n" }] }] });
+    expect(copy("containers[1].ports[1].port")).toEqual({ containers: [{ name: "second", ports: [{ port: 443 }] }] });
+    expect(copy("containers[1].name")).toEqual({ containers: [{ name: "second" }] });
   });
 });
 
@@ -111,9 +164,29 @@ describe("searchKeys", () => {
   });
 });
 
+describe("searchYamlFields", () => {
+  it("distinguishes literal keys and follows names across reordered lists, including searches by local index", () => {
+    const panes = [
+      keyLines("a.b: 1\nenv: [{name: A, value: 1}, {name: B, value: 2}]"),
+      keyLines("a: {b: 2}\nenv: [{name: B, value: 3}]"),
+    ];
+    const paths = (query: string) => searchYamlFields(panes, query).map(hit => hit.path);
+    expect(paths("a.b")).toEqual(['["a.b"]', "a.b"]);
+    expect(paths("value")).toEqual(['env[name="A"].value', 'env[name="B"].value']);
+    expect(paths("env[0].value")).toEqual(paths("value"));
+    expect(paths("env[1].value")).toEqual(['env[name="B"].value']);
+    expect(paths('env[name="B"].value')).toEqual(['env[name="B"].value']);
+  });
+
+  it("lists all matching paths once even when they exceed the single-pane result limit", () => {
+    const keys = keyLines(Array.from({ length: 12 }, (_, i) => `setting${i}: true`).join("\n"));
+    expect(searchYamlFields([keys, keys, keys], "setting").map(hit => hit.path)).toEqual(keys.map(key => key.path));
+  });
+});
+
 describe("readYaml", () => {
   it("reads values and keys in one parse, and keeps the keys when the values fail", () => {
-    expect(readYaml("a:\n  b: 1\n")).toEqual({ values: { a: { b: 1 } }, keys: [{ path: "a", line: 0 }, { path: "a.b", line: 1 }] });
+    expect(readYaml("a:\n  b: 1\n")).toMatchObject({ values: { a: { b: 1 } }, keys: [{ path: "a", line: 0 }, { path: "a.b", line: 1 }] });
     const dup = readYaml("a: 1\na: 2\n");
     expect(dup.values).toBeUndefined();
     expect(dup.error).toBeTruthy();
@@ -154,4 +227,12 @@ describe("mergeValues", () => {
       changes: 1,
     });
   });
+});
+
+it("replaces lists as written, including empty lists and repeated names", () => {
+  const defaults = { engine: { args: ["base"], env: [{ name: "KEEP" }], enabled: true } };
+  const custom = { engine: { args: [], env: [{ name: "A", value: 1 }, { name: "A", value: 2 }] } };
+  const expected = { engine: { ...custom.engine, enabled: true } };
+  expect(mergeValues(defaults, custom)).toEqual(expected);
+  expect(parseValues(computedYaml(JSON.stringify(defaults), JSON.stringify(custom)))).toEqual(expected);
 });
