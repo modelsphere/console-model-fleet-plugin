@@ -339,7 +339,7 @@ func TestFleetChartConditionalValidatingAdmissionPolicies(t *testing.T) {
 	}
 
 	t.Run("default-auto-renders-vaps-on-kube-1.30+", func(t *testing.T) {
-		objs := renderFleetChart(t, "{}")
+		objs := renderFleetChart(t, "{}", "--kube-version", "1.30.0", "--api-versions", "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")
 		assertNoSecrets(t, objs)
 		wantPolicies := map[string]bool{
 			"console-fleetd-access-modelsphere-rolebindings":        false,
@@ -379,7 +379,7 @@ func TestFleetChartConditionalValidatingAdmissionPolicies(t *testing.T) {
 				exprs := joined.String()
 				switch {
 				case strings.HasSuffix(name, "-rolebindings"):
-					for _, needle := range []string{"namespaceObject", "console-inference-fleets", `"modelsphere/console-fleetd"`, `"console-fleetd-fleet-members"`, `"console-fleetd-modelsphere-members"`} {
+					for _, needle := range []string{"!(oldObject.metadata.namespace in ", "!oldObject.metadata.namespace.startsWith('kube-')", "namespaceObject", "console-inference-fleets", `"modelsphere/console-fleetd"`, `"console-fleetd-fleet-members"`, `"console-fleetd-modelsphere-members"`} {
 						if !strings.Contains(exprs, needle) {
 							t.Fatalf("policy %s missing %s in expressions: %s", name, needle, exprs)
 						}
