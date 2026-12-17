@@ -6,6 +6,7 @@ import type {
   InferenceMemberConfigContext,
   InferenceMemberConfigEditorProps,
 } from "../../memberConfigTypes";
+import { replicaSpec } from "../../replicaBounds";
 import { mergeValues, parseValues } from "../override-yaml";
 import en from "../locales/en-US.json";
 import zh from "../locales/zh-CN.json";
@@ -381,8 +382,15 @@ describe("MemberConfigEditor", () => {
       const { props, compose, diff } = fixture(pd);
       await mount(props);
       await act(async () => button(sections.scale).click());
-      await input(["最小卡数"], String(minCards));
-      await input(["最大卡数"], String(maxCards));
+      if (pd) {
+        await input(["副本数"], String(minReplicas));
+      } else {
+        await act(async () => button("自动扩缩容").click());
+        await input(["最少副本"], String(minReplicas));
+        await input(["最多副本"], String(maxReplicas));
+      }
+      const range = pd ? String(minCards) : `${minCards}–${maxCards}`;
+      expect(container.textContent).toContain(`GPU 用量：${range} 卡`);
       await act(async () => button(sections.cache).click());
       await act(async () =>
         button(
@@ -397,6 +405,16 @@ describe("MemberConfigEditor", () => {
       expect(compose).toHaveBeenCalledTimes(1);
       expect(diff.mock.calls[0]?.[0]).toBe("member-plan");
       const request = compose.mock.calls[0][0];
+      if (!pd) {
+        expect(request.overrides).toHaveProperty("scaler", { enabled: true });
+        expect(request.overrides).toHaveProperty("sloRequirement", expect.objectContaining({
+          enabled: true,
+          extraSpec: {
+            minimumDeployment: { type: "replica", value: minReplicas },
+            maximumDeployment: { type: "replica", value: maxReplicas },
+          },
+        }));
+      }
       expect(request).toMatchObject({
         namespace: "models",
         release: "member-release",
@@ -471,14 +489,35 @@ describe("MemberConfigEditor", () => {
     expect(props.onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { max: undefined, expected: "≥2" },
+    { max: 1, expected: "2" },
+  ])("restores autoscaling when the saved GPU range is a single value (max=$max)", async ({ max, expected }) => {
+    const { props, compose } = fixture();
+    props.initialPlan = await compose({
+      overrides: { scaler: { enabled: true }, sloRequirement: { enabled: true, extraSpec: replicaSpec(1, max) } },
+    });
+    await mount(props);
+    await act(async () => button(sections.scale).click());
+    expect(button("自动扩缩容").getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector<HTMLInputElement>('[aria-label="最多副本"]')?.value).toBe(String(max ?? ""));
+    expect(container.textContent).toContain(`GPU 用量：${expected} 卡`);
+    await act(async () => button("保存配置").click());
+    await vi.waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
+    const overrides = compose.mock.calls.at(-1)?.[0].overrides;
+    expect(overrides).toHaveProperty("scaler", { enabled: true });
+    if (max == null) expect(overrides).not.toHaveProperty("sloRequirement.extraSpec.maximumDeployment");
+    else expect(overrides).toHaveProperty("sloRequirement.extraSpec.maximumDeployment.value", max);
+  });
+
   it("keeps the editor open and dirty when the parent rejects saving", async () => {
     const { props } = fixture();
     props.onSave = vi.fn(async () => {
       throw new Error("member save failed");
     });
     await mount(props);
-    await input(["最小卡数"], "4");
-    await input(["最大卡数"], "4");
+    await act(async () => button(sections.scale).click());
+    await input(["副本数"], "2");
     await act(async () => button("保存配置").click());
     await vi.waitFor(() =>
       expect(container.textContent).toContain("member save failed"),
@@ -523,6 +562,10 @@ describe("MemberConfigEditor", () => {
     props.adapter.loadRecipeVersion = load;
     props.adapter.listRecipeVersions = vi.fn(async () => ["1.0.0", "2.0.0"]);
     await mount(props);
+    await act(async () => button(sections.scale).click());
+    await input(["副本数"], "3");
+    expect(container.textContent).toContain("GPU 用量：6 卡");
+    await act(async () => button(sections.basics).click());
     await act(async () => button("sglang-tp1").click());
     await vi.waitFor(() => expect(load).toHaveBeenCalled());
     await vi.waitFor(() =>
@@ -560,11 +603,11 @@ describe("MemberConfigEditor", () => {
         selection: {
           recipeId: "sglang-tp1",
           recipeVersion: "2.0.0",
-          minCards: 2,
-          maxCards: 2,
+          minCards: 3,
+          maxCards: 3,
         },
-        minReplicas: 2,
-        maxReplicas: 2,
+        minReplicas: 3,
+        maxReplicas: 3,
       }),
     );
   });
@@ -627,25 +670,24 @@ describe("MemberConfigEditor", () => {
         selection: {
           recipeId: "sglang-tp1",
           recipeVersion: "1.0.0",
-          minCards: 2,
-          maxCards: 2,
+          minCards: 1,
+          maxCards: 1,
         },
-        minReplicas: 2,
-        maxReplicas: 2,
+        minReplicas: 1,
+        maxReplicas: 1,
       }),
     );
     expect(JSON.stringify(props.initialPlanRequest)).toBe(initialRequest);
   });
 
-  it("rejects differing PD card bounds instead of saving an autoscaled topology", async () => {
-    const { props, compose } = fixture(true);
+  it("keeps PD fixed and only offers a replica input", async () => {
+    const { props } = fixture(true);
     await mount(props);
     await act(async () => button(sections.scale).click());
-    await input(["最大卡数"], "8");
-    await act(async () => button("保存配置").click());
-    await vi.waitFor(() => expect(container.textContent).toContain("固定拓扑"));
-    expect(compose).not.toHaveBeenCalled();
-    expect(props.onSave).not.toHaveBeenCalled();
+    expect(button("自动扩缩容").disabled).toBe(true);
+    expect(container.querySelector('[aria-label="副本数"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="最多副本"]')).toBeNull();
+    expect(container.querySelector('[aria-label="最大卡数"]')).toBeNull();
   });
 
   it("rejects YAML autoscaling for a fixed PD topology", async () => {
@@ -756,13 +798,9 @@ describe("MemberConfigEditor", () => {
     await input([zh.wizard.yaml.custom], "replicaCount: 3\n");
     await act(async () => button(sections.scale).click());
     expect(
-      container.querySelector<HTMLInputElement>('[aria-label="最小卡数"]')
-        ?.value,
-    ).toBe("6");
-    expect(
-      container.querySelector<HTMLInputElement>('[aria-label="最大卡数"]')
-        ?.value,
-    ).toBe("6");
+      container.querySelector<HTMLInputElement>('[aria-label="副本数"]')?.value,
+    ).toBe("3");
+    expect(container.textContent).toContain("GPU 用量：6 卡");
     await act(async () => button("保存配置").click());
     await vi.waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
     expect(props.onSave).toHaveBeenCalledWith(

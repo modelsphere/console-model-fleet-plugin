@@ -44,6 +44,9 @@ rules:
 {{- define "fleetd.memberRules" -}}
 {{- include "fleetd.memberWorkloadRules" . }}
 {{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+{{- if and .Values.inferenceFleets.rbac.create (ne (include "fleetd.autoMemberAccess" .) "true") (or (not .Values.inferenceFleets.rbac.autoAuthorizeMembers) (gt (len .Values.inferenceFleets.rbac.memberNamespaces) 0)) }}
+  {{- fail "inferenceFleets.rbac.allowNamespaceCleanup=true requires automatic member authorization (autoAuthorizeMembers=true and allowCreate=true); manual memberNamespaces Roles omit core secrets list permissions required to verify namespace emptiness" }}
+{{- end }}
 {{- range .Values.inferenceFleets.rbac.namespaceCleanupResources }}
 {{- $group := .apiGroup | default "" }}
 {{- if and $group (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $group)) }}
@@ -74,11 +77,6 @@ rules:
 - apiGroups: [""]
   resources: [pods]
   verbs: [list]
-{{- if .Values.inferenceFleets.rbac.allowDelete }}
-- apiGroups: [""]
-  resources: [secrets]
-  verbs: [get]
-{{- end }}
 {{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
@@ -113,7 +111,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
   {{- if eq .name $name -}}{{- $explicit = true -}}{{- end -}}
 {{- end -}}
 {{- if and $name $swiss.endpoint (not $explicit) -}}
-  {{- $backends = prepend $backends (dict "name" $name "url" (printf "%s/api" (trimSuffix "/api" (trimSuffix "/" $swiss.endpoint))) "prefix" "/api/deploy" "apiKeyRef" $swiss.apiKeyRef "apiKeyKey" $swiss.apiKeyKey) -}}
+  {{- $backends = prepend $backends (dict "name" $name "url" (printf "%s/api" (trimSuffix "/api" (trimSuffix "/" $swiss.endpoint))) "prefix" "/oapis/swiss.modelsphere.dev/v1alpha1" "apiKeyRef" $swiss.apiKeyRef "apiKeyKey" $swiss.apiKeyKey) -}}
 {{- end -}}
 {{- toYaml $backends -}}
 {{- end -}}

@@ -4,7 +4,7 @@ import test from "node:test";
 registerHooks({ resolve(specifier, context, next) { return next(context.parentURL?.endsWith(".ts") && /^\.\.?\//.test(specifier) && !/\.[a-z]+$/.test(specifier) ? `${specifier}.ts` : specifier, context); } });
 const { applyMemberConfigSave, projectMemberConfig, syncCommonMemberConfig, rebindMemberConfigDraft } = await import("../src/memberConfig.ts");
 const { saveDeploymentYaml } = await import("../src/deploymentYaml.ts");
-const { stringify } = await import("yaml");
+const { parse, stringify } = await import("yaml");
 const group = { id: "h800", vendor: "nvidia", product: "H800", resource: "nvidia.com/gpu", totalCards: 16, freeCards: 16, cardsByNode: [8, 8] };
 const recipe = { id: "tp2", version: "1", vendor: "nvidia", gpuProducts: ["H800"], gpusPerNode: 2, nodes: 1 };
 function fixture() {
@@ -57,7 +57,9 @@ test("TP/PP, LWS, scaling and PD counts come from final plan layers", () => {
   assert.equal(project().selection.maxCards, 16);
   result.plan.layers.edit.pd.colocate = true;
   assert.equal(project().selection.maxCards, 16);
-  result.plan.layers.edit = { scaler: { enabled: true, minReplicas: 1, maxReplicas: 3 } };
+  result.plan.layers.edit = { scaler: { enabled: true }, sloRequirement: { enabled: true, extraSpec: {
+    minimumDeployment: { type: "replica", value: 1 }, maximumDeployment: { type: "replica", value: 3 },
+  } } };
   assert.equal(project().selection.minCards, 4);
   assert.equal(project().selection.maxCards, 12);
 });
@@ -224,6 +226,48 @@ test("a final draft pinned to one node cannot spend capacity from another node",
   assert.equal(next.selection.maxCards, 8);
   result.plan.layers.form.nodeSelector = { "kubernetes.io/hostname": "another-node" };
   await assert.rejects(rebindMemberConfigDraft(api, member, draft, group, recipe, "served"), /指定节点/);
+});
+
+test("common sync cannot copy or erase member-specific SLO deployment bounds", () => {
+  const draft = extraSpec => ({ engine: "vllm", changedCount: 0, editorState: { form: {
+    edits: extraSpec ? JSON.stringify({ sloRequirement: { extraSpec } }) : "",
+  } } });
+  const bounds = { minimumDeployment: { type: "replica", value: 2 }, maximumDeployment: { type: "replica", value: 4 } };
+  const source = draft({ priority: 10, maximumDeployment: { type: "replica", value: 8 } });
+  const sync = (from, to) => parse(syncCommonMemberConfig(from, to).editorState.form.edits).sloRequirement.extraSpec;
+  assert.deepEqual(sync(source, draft(bounds)), { ...bounds, priority: 10 });
+  assert.deepEqual(sync(source, draft()), { priority: 10 });
+  assert.deepEqual(sync(draft(), draft(bounds)), bounds);
+  const target = draft(bounds);
+  target.editorState.form.scaler = true;
+  source.editorState.form.edits = "sloRequirement:\n  enabled: false";
+  assert.deepEqual(parse(syncCommonMemberConfig(source, target).editorState.form.edits).sloRequirement, { extraSpec: bounds });
+});
+
+test("projection checks explicit scaling mode and SLO caps against the request, including YAML precedence", () => {
+  const { member, result } = fixture();
+  const project = () => projectMemberConfig(member, result.planRequest, result.plan, result.diff, "served", group, recipe);
+  const form = result.plan.layers.form;
+  result.planRequest.overrides = { scaler: { enabled: false }, replicaCount: 2 };
+  assert.throws(project, /范围不一致/);
+  result.planRequest.overrides = { scaler: { enabled: false }, replicaCount: 1 };
+  form.scaler = { enabled: true };
+  assert.throws(project, /范围不一致/);
+  const cap = value => ({ enabled: true, extraSpec: { maximumDeployment: { type: "replica", value } } });
+  result.planRequest.overrides = { scaler: { enabled: true }, sloRequirement: cap(4) };
+  form.sloRequirement = { enabled: true };
+  assert.throws(project, /范围不一致/);
+  form.scaler.maxReplicas = 4;
+  assert.throws(project, /范围不一致/);
+  form.sloRequirement = cap(4);
+  assert.equal(project().maxReplicas, 4);
+  result.planRequest.editsYAML = stringify({ sloRequirement: cap(2) });
+  assert.throws(project, /范围不一致/);
+  result.plan.layers.edit = { sloRequirement: cap(2) };
+  assert.equal(project().maxReplicas, 2);
+  result.plan.layers.edit.sloRequirement.enabled = false;
+  result.planRequest.editsYAML = stringify(result.plan.layers.edit);
+  assert.throws(project, /范围不一致/);
 });
 
 test("rebindMemberConfigDraft clears stale autoModelLabelKey when path no longer resolves and updates PD affinityReplace", async () => {

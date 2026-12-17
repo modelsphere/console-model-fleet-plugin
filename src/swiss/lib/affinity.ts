@@ -93,3 +93,32 @@ export function setAffinity(overrides: Tree, rules: AffinityRule[], gpuPicked: b
     }
   }
 }
+
+// The products sit in a required nodeAffinity term under a vendor-specific
+// label key, so match the key by suffix rather than guessing the vendor.
+export function gpuProductsOf(o: Record<string, unknown>): string[] {
+  const dig = (v: unknown, k: string): unknown =>
+    v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined;
+  const req = dig(
+    dig(o.affinity, "nodeAffinity"),
+    "requiredDuringSchedulingIgnoredDuringExecution",
+  );
+  const terms = dig(req, "nodeSelectorTerms");
+  if (!Array.isArray(terms)) return [];
+  for (const term of terms) {
+    const exprs = dig(term, "matchExpressions");
+    if (!Array.isArray(exprs)) continue;
+    for (const e of exprs) {
+      const key = dig(e, "key");
+      const vals = dig(e, "values");
+      if (
+        typeof key === "string" &&
+        PRODUCT_KEY.test(key) &&
+        Array.isArray(vals)
+      ) {
+        return vals.filter((v): v is string => typeof v === "string");
+      }
+    }
+  }
+  return [];
+}

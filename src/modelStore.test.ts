@@ -10,6 +10,7 @@ import {
   withoutModelLabelNodeAffinity,
 } from "./modelStore";
 import type { DownloadedModelFile } from "./api";
+import { canPlacePlanWeightTopology, derivePlanWeightTopology } from "./memberConfig";
 
 const model = {
   name: "qwen3-8b",
@@ -633,5 +634,84 @@ describe("resolveModelWeightLabel", () => {
         },
       }) ?? []),
     ]).toEqual(["gpu-h800-0", "gpu-h800-1"]);
+  });
+
+  it("requires matching fullPath across multiple modelDirs even when derived label keys match", () => {
+    const assessment = assessMemberWeightAvailability({
+      localPath: "/disk1/models/Qwen/Qwen3-8B",
+      modelDirs: ["/disk0/models", "/disk1/models"],
+      labelPrefix: "model.modelsphere.dev",
+      compatibleNodes: [{ name: "h100-1", gpus: 8, freeGpus: 8 }],
+      files: [
+        {
+          key: "Qwen-Qwen3-8B-a82fd547",
+          name: "Qwen/Qwen3-8B",
+          source: "Local",
+          node: "h100-1",
+          state: "ready",
+          eligible: true,
+          fullPath: "/disk0/models/Qwen/Qwen3-8B",
+        },
+      ],
+      neededNodes: 1,
+    });
+    expect(assessment).toMatchObject({
+      status: "missing",
+      rootDir: "/disk1/models",
+      relPath: "Qwen/Qwen3-8B",
+      readyNodes: [],
+      recommendedDownloadNodes: ["h100-1"],
+    });
+  });
+
+  it("derives weight capacity from final plan topology overrides (e.g. LWS 2-node override on single-node recipe)", () => {
+    const topology = derivePlanWeightTopology(
+      {
+        model: { gpus: 2 },
+        lws: { enabled: true, size: 2, replicas: 1 },
+      },
+      { gpusPerNode: 2, nodes: 1 },
+    );
+    expect(topology).toMatchObject({
+      minReplicas: 1,
+      minCards: 4,
+      minNodes: 2,
+      minCardsPerNode: 2,
+    });
+
+    const nodes = [
+      { name: "h100-1", gpus: 8, freeGpus: 8 },
+      { name: "h100-2", gpus: 8, freeGpus: 8 },
+    ];
+    // One 8-GPU node cannot satisfy a 2-node LWS topology.
+    expect(canPlacePlanWeightTopology(topology, [nodes[0]])).toBe(false);
+    expect(canPlacePlanWeightTopology(topology, nodes)).toBe(true);
+
+    const assessment = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      labelPrefix: "model.modelsphere.dev",
+      compatibleNodes: nodes,
+      files: [
+        {
+          key: "Qwen-Qwen3-8B-a82fd547",
+          name: "Qwen/Qwen3-8B",
+          source: "Local",
+          node: "h100-1",
+          state: "ready",
+          eligible: true,
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+        },
+      ],
+      neededNodes: topology.minNodes,
+      minFreeGpusPerNode: topology.minCardsPerNode,
+      minTotalFreeGpus: topology.minCards,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(topology, subset),
+    });
+    expect(assessment).toMatchObject({
+      status: "insufficient",
+      readyNodes: ["h100-1"],
+      recommendedDownloadNodes: ["h100-2"],
+    });
   });
 });

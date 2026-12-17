@@ -1,20 +1,25 @@
+import { countRange } from "./replicaBounds";
 import { TuningBadge } from "./TuningBadge";
 import { useId, type ReactNode } from "react";
 import { Badge, Button, FieldInput, FloatingField, SectionCard } from "@modelsphere/ui";
 import { Box, ExternalLink, Pencil, Settings2 } from "lucide-react";
 import { recipeInfo, type Preview, type GpuGroup, type GroupSelection, type Recipe, type WizardModel, type WizardSiteData, type resourceRange } from "./creation";
 
-export type SelectionRow = { selection: GroupSelection; group: GpuGroup; recipe: Recipe; range: ReturnType<typeof resourceRange> };
+export type SelectionRow = { defaultCeiling?: boolean; selection: GroupSelection; group: GpuGroup; recipe: Recipe; range: ReturnType<typeof resourceRange> };
+export function totalCardRange(rows: SelectionRow[]) {
+  return countRange(
+    rows.reduce((sum, row) => sum + row.selection.minCards, 0),
+    rows.reduce((sum, row) => sum + row.selection.maxCards, 0),
+    rows.some(row => row.defaultCeiling),
+  );
+}
+
 type ReviewFields = { modelName: string; localPath: string };
 export const modelTagLabels: Record<string, string> = {
   chat: "对话", "tool-use": "工具调用", reasoning: "推理", moe: "MoE", code: "编程",
   vision: "视觉", multimodal: "多模态", embedding: "向量嵌入",
   "speculative-decoding": "推测解码",
 };
-
-export function countRange(min: number, max: number) {
-  return min === max ? String(min) : `${min}–${max}`;
-}
 
 export function ReviewProperties({ items, compact = false }: { items: { label: string; value: ReactNode; wide?: boolean }[]; compact?: boolean }) {
   return <dl className={`fleet:grid fleet:min-w-0 fleet:grid-cols-1 fleet:sm:grid-cols-2 ${compact ? "fleet:gap-x-4 fleet:gap-y-2" : "fleet:gap-x-6 fleet:gap-y-4"}`}>
@@ -59,7 +64,7 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, def
   const id = useId();
   const minCards = preview ? preview.members.reduce((total, member) => total + (member.selection?.minCards ?? 0), 0) : rows.reduce((total, { selection }) => total + selection.minCards, 0);
   const maxCards = preview ? preview.members.reduce((total, member) => total + (member.selection?.maxCards ?? 0), 0) : rows.reduce((total, { selection }) => total + selection.maxCards, 0);
-  const cardSummary = minCards === maxCards ? `${minCards} 卡` : `${minCards}–${maxCards} 卡`;
+  const cardSummary = `${countRange(minCards, maxCards, rows.some(row => row.defaultCeiling))} 卡`;
   const effectiveWeightPath = fields.localPath.trim()
     || (defaultPaths.length === 1 ? defaultPaths[0] : defaultPaths.length > 1 ? defaultPaths.join("、") : "站点默认权重目录");
   const summaryRows = [

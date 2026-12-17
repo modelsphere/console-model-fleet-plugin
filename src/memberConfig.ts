@@ -1,3 +1,4 @@
+import { extraSpec, record, replicaBounds } from "./replicaBounds";
 import { recoveryError, recoveryInputError, recoverySettings } from "./inferences/recovery";
 import { stringify as stringifyDraftYaml } from "yaml";
 import { mergeValues, parseValues } from "./inferences/override-yaml";
@@ -19,6 +20,89 @@ export function validateMemberCapabilities(values: Record<string, unknown>, char
     if (local?.enabled) throw new Error("本机内存与共享 KV 缓存不能同时启用。");
     if (!shared.storage_backend || (sharedKvBackends && !sharedKvBackends.includes(shared.storage_backend))) throw new Error("目标成员未配置所选共享 KV 缓存后端。");
   }
+}
+
+export interface PlanWeightPodRequirement {
+  cards: number;
+  count: number;
+  distinct: number;
+}
+
+export interface PlanWeightTopology {
+  pods: PlanWeightPodRequirement[];
+  minReplicas: number;
+  minCards: number;
+  minNodes: number;
+  minCardsPerNode: number;
+}
+
+/**
+ * Derive scheduling topology from a composed plan's effective values (model, lws, pd,
+ * scaler/replicaCount), matching projectMemberConfig so YAML topology overrides are
+ * respected when assessing weight availability and download targets.
+ */
+export function derivePlanWeightTopology(
+  values: Record<string, unknown>,
+  recipe: Pick<Recipe, "gpusPerNode" | "nodes">,
+): PlanWeightTopology {
+  const positive = (value: unknown, fallback: number) => {
+    const number = Number(value ?? fallback);
+    return Number.isSafeInteger(number) && number >= 1 ? number : Math.max(1, fallback);
+  };
+  const model = values.model as Record<string, unknown> | undefined;
+  const lws = values.lws as Record<string, unknown> | undefined;
+  const pdValues = values.pd as Record<string, unknown> | undefined;
+  const pd = parsePdSpec(values);
+  const gpus = positive(model?.gpus, recipe.gpusPerNode);
+  const nodes = positive(lws?.enabled === true ? lws.size : model?.size, recipe.nodes);
+  let pods: PlanWeightPodRequirement[] = [{ cards: gpus, count: nodes, distinct: nodes }];
+  if (pd) {
+    const roles = ["prefill", "decode"].map((role) => {
+      const settings = (pdValues?.[role] ?? {}) as Record<string, unknown>;
+      const cards = positive(settings.gpus, gpus);
+      const size = positive(settings.size, 1);
+      const replicas = positive(settings.replicas, 1);
+      return { cards, count: size * replicas, distinct: size };
+    });
+    pods = pd.colocate
+      ? [{ cards: roles.reduce((total, role) => total + role.cards * role.count, 0), count: 1, distinct: 1 }]
+      : roles;
+  }
+  const scaler = values.scaler as Record<string, unknown> | undefined;
+  const scaling = scaler?.enabled === true;
+  const fixedReplicas = lws?.enabled === true ? lws.replicas : values.replicaCount;
+  const bounds = replicaBounds(values);
+  const minReplicas = positive(scaling ? bounds.min : fixedReplicas, 1);
+  const cardsPerReplica = pods.reduce((total, pod) => total + pod.cards * pod.count, 0);
+  return {
+    pods,
+    minReplicas,
+    minCards: cardsPerReplica * minReplicas,
+    minNodes: Math.max(1, ...pods.map((pod) => pod.distinct)),
+    minCardsPerNode: Math.max(1, Math.min(...pods.map((pod) => pod.cards))),
+  };
+}
+
+/** Check whether a candidate node subset has enough free GPUs to place the plan's minimum topology. */
+export function canPlacePlanWeightTopology(
+  topology: PlanWeightTopology,
+  nodes: readonly { gpus: number; freeGpus?: number }[],
+): boolean {
+  if (!nodes.length) return false;
+  const available = nodes.map((node) => (typeof node.freeGpus === "number" ? Math.max(0, node.freeGpus) : node.gpus));
+  for (const pod of [...topology.pods].sort((a, b) => b.cards - a.cards)) {
+    const groups = (pod.count * topology.minReplicas) / pod.distinct;
+    for (let instance = 0; instance < groups; instance++) {
+      const candidates = available
+        .map((cards, index) => ({ cards, index }))
+        .filter(({ cards }) => cards >= pod.cards)
+        .sort((a, b) => (pod.distinct > 1 ? b.cards - a.cards : a.cards - b.cards))
+        .slice(0, pod.distinct);
+      if (candidates.length !== pod.distinct) return false;
+      for (const candidate of candidates) available[candidate.index] -= pod.cards;
+    }
+  }
+  return true;
 }
 
 /** Project the final composed layers, so YAML and the native editor share one acceptance boundary. */
@@ -71,8 +155,9 @@ export function projectMemberConfig(member: MemberPreview, planRequest: SwissPla
   const scaling = scaler?.enabled === true;
   if (scaling && (pd || lws?.enabled === true)) throw new Error("PD 和多节点配方不能启用自动扩缩容。");
   const fixedReplicas = lws?.enabled === true ? lws.replicas : values.replicaCount;
-  const minReplicas = positive(scaling ? scaler.minReplicas : fixedReplicas, 1);
-  const maxReplicas = positive(scaling ? scaler.maxReplicas : fixedReplicas, minReplicas);
+  const bounds = replicaBounds(values);
+  const minReplicas = positive(scaling ? bounds.min : fixedReplicas, 1);
+  const maxReplicas = positive(scaling ? bounds.max : fixedReplicas, minReplicas);
   if (maxReplicas < minReplicas) throw new Error("最小副本数不能大于最大副本数。");
   const available = [...group.cardsByNode];
   for (const pod of [...pods].sort((a, b) => b.cards - a.cards)) {
@@ -110,7 +195,23 @@ export function syncCommonMemberConfig(source: import("./memberConfigTypes").Mem
     next.editorState.recovery = structuredClone(source.editorState.recovery);
     const sourceYaml = parseValues(String(source.editorState.form.edits || ""));
     const targetYaml = parseValues(String(next.editorState.form.edits || ""));
-    const portableKeys = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway"];
+    // The YAML layer wins over the form. Keep each GPU group's own bounds,
+    // even when the source has no SLO overrides or the target uses form inputs.
+    const localSpec = extraSpec(targetYaml);
+    const slo = record(sourceYaml.sloRequirement);
+    const spec = { ...extraSpec(sourceYaml) };
+    for (const key of ["minimumDeployment", "maximumDeployment"]) {
+      delete spec[key];
+      if (Object.hasOwn(localSpec, key)) spec[key] = localSpec[key];
+    }
+    const form = next.editorState.form;
+    if (form.scaler && (form.scalerMin || form.scalerMax || spec.minimumDeployment || spec.maximumDeployment))
+      delete slo.enabled; // Let the target's form enable the SLO required by its bounds.
+    if (Object.keys(spec).length) slo.extraSpec = spec;
+    else delete slo.extraSpec;
+    if (Object.keys(slo).length) targetYaml.sloRequirement = slo;
+    else delete targetYaml.sloRequirement;
+    const portableKeys = ["cart", "serviceMonitor", "cache", "continuationGateway"];
     const sourceValues = mergeValues(source.capabilities?.baseValues || {}, sourceYaml);
     const sourceLocal = sourceValues.localKVOffload as { enabled?: boolean } | undefined;
     const sourceShared = sourceValues.storageKVOffload as { enabled?: boolean } | undefined;

@@ -735,9 +735,10 @@ export function assessMemberWeightAvailability(input: {
   const byNode = new Map<string, DownloadedModelFile>();
   for (const file of input.files) {
     if (!file.node) continue;
-    const samePath = normalizeModelPath(file.fullPath) === normPath;
-    const sameKey = validLabelKey(file.key) === derived.key;
-    if (!samePath && !sameKey) continue;
+    // Require an exact fullPath match: multiple configured modelDirs can share the
+    // same relative path and derived label key, so a file under /disk0/... must not
+    // satisfy a deployment mounting /disk1/....
+    if (normalizeModelPath(file.fullPath) !== normPath) continue;
     const prev = byNode.get(file.node);
     // Prefer ready over downloading over incomplete/failed if duplicate records exist.
     if (!prev || (file.state === "ready" && prev.state !== "ready")) {

@@ -1,3 +1,6 @@
+import { validReplicaRange } from "../../replicaBounds";
+import { matchesUpgradeDiff } from "../plan-composition";
+import { upgradeSLO } from "../slo-plan";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -154,8 +157,8 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
 
   // Seeded once. A later read of the plan (window focus, swissd's PD autoscaler) or a new target
   // object from a polling parent must not reset what is being typed.
-  const [seedPlan, setSeedPlan] = useState<Plan>();
-  if (current.data && !seedPlan) setSeedPlan(current.data);
+  const [upgradeBase, setUpgradeBase] = useState<{ plan: Plan; revision: number }>();
+  const seedPlan = upgradeBase?.plan;
   const deployModel = upgrade ? "" : target.model;
   const gpuSpecs = profile.data?.profile?.nodes?.gpus;
   const deployForm = useMemo<Form>(
@@ -194,8 +197,12 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   const [plan, setPlan] = useState<Plan | null>(null);
   const [composedFlags, setComposedFlags] = useState<ApplyFlags | undefined>(undefined);
   const dryRun = useMutation({
-    mutationFn: ({ plan: pl, flags: nextFlags }: { plan: Plan; flags?: ApplyFlags }) =>
-      deployApi.diff({ planHash: pl.hash, applyFlags: nextFlags }),
+    mutationFn: async ({ plan: pl, flags: nextFlags }: { plan: Plan; flags?: ApplyFlags }) => {
+      const diff = await deployApi.diff({ planHash: pl.hash, applyFlags: nextFlags });
+      if (upgrade && (pl.release.namespace !== target.namespace || pl.release.name !== target.release ||
+          !matchesUpgradeDiff(pl, diff, upgradeBase?.revision))) throw new Error(t("slo.stale"));
+      return diff;
+    },
   });
   const diff = dryRun.data ?? null;
   const [applied, setApplied] = useState<ApplyResult | null>(null);
@@ -238,6 +245,14 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   const rel = serviceRelationship(live.data ?? {}, { mutable: policy?.mutable });
   const productionReferenced = upgrade && rel.productionReferenced;
   const adaptiveOnly = upgrade && rel.adaptiveOnly;
+  useEffect(() => {
+    if (!upgrade || !current.data || seedPlan || !live.data || live.isFetching || current.isFetching) return;
+    // Freeze the revision with the form. A later status refresh must not rebase unsaved edits.
+    setUpgradeBase({
+      plan: adaptiveOnly || policy?.slo?.inherited ? current.data : upgradeSLO(current.data),
+      revision: live.data.revision,
+    });
+  }, [upgrade, current.data, current.isFetching, seedPlan, live.data, live.isFetching, adaptiveOnly, policy?.slo?.inherited]);
   const assignmentBlocked = rel.owned || (rel.assignmentLocked && !adaptiveOnly);
   useEffect(() => {
     if (!upgrade || !seedPlan || upgradeSeed) return;
@@ -278,7 +293,7 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   );
   // An upgrade waits for the profile too: it decides Monitor (planRequest).
   const baseLoading = cluster.isPending || (upgrade && current.isPending) || (!adaptiveOnly && (profile.isPending || entry.isPending));
-  const error = cluster.error ?? current.error ?? (adaptiveOnly ? null : entry.error);
+  const error = cluster.error ?? current.error ?? (upgrade && !seedPlan ? live.error : null) ?? (adaptiveOnly ? null : entry.error);
   const nextSeed = useMemo(() => (seedReady ? switchDefaults(siteDefaults, variantValues) : null), [seedReady, siteDefaults, variantValues]);
   const formSeeded = upgrade ? !!upgradeSeed : !!seed && !!nextSeed && JSON.stringify(seed) === JSON.stringify(nextSeed);
   const loading = baseLoading || (!error && !formSeeded);
@@ -319,6 +334,11 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
     mutationFn: async () => {
       const nextFlags = applyFlags(form);
       try {
+        if (upgrade) {
+          const latest = await api.releasePlan(target.namespace, target.release);
+          if (!seedPlan?.hash || seedPlan.hash !== latest.hash || latest.release.namespace !== target.namespace ||
+              latest.release.name !== target.release) throw new Error(t("slo.stale"));
+        }
         if (adaptiveOnly) {
           if (!current.data) throw new AdaptivePlanChangedError();
           const proposed = await composeReferencedPlan(current.data, form, routeOptions.data, deployApi.plan);
@@ -326,6 +346,8 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
         }
         const inputError = recoveryInputError(recovery);
         if (inputError) throw new Error(t(`deploy.recovery.errors.${inputError}`));
+        if (form.scaler && !validReplicaRange(form.scalerMin, form.scalerMax))
+          throw new Error(t("deploy.fields.invalidReplicaRange"));
         const baseRequest = requestFor(form);
         const composeRequest =
           upgrade && policy?.editLayer
