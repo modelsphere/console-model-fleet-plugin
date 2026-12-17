@@ -64,7 +64,7 @@ export function FleetDeletionDialog({ fleet, api, canDelete, onClose, onRefresh 
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="fleet:sm:max-w-xl">
         <DialogHeader className="fleet:pr-8"><DialogTitle>删除进度 · {name}</DialogTitle></DialogHeader>
-        <div className="fleet:max-h-[60dvh] fleet:space-y-3 fleet:overflow-y-auto">
+        <div className="fleet-operation-scroll fleet:max-h-[60dvh] fleet:space-y-3 fleet:overflow-y-auto">
           <p className="fleet:text-sm fleet:text-muted-foreground">模型服务：{namespace}/{name} · 目标集群：{api.targetId || "默认集群"}</p>
           {status && operation && <div className="fleet:space-y-1" role="status">
             <FleetStatusIndicator label={status.label} variant={status.variant} animated={status.animated} />

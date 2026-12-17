@@ -50,9 +50,15 @@ export function FleetBrowser({ api, permissionsLoading, canView, canViewInstance
   const target = canView ? backend?.target : undefined;
   const invocation = invocationHost && target?.consoleAccessSite && !accessDenied && !permissionsLoading
     ? { ...invocationHost, site: target.consoleAccessSite } : undefined;
+  const actionAccess = {
+    shutdownApi: canView && !accessDenied ? api : undefined,
+    canDelete: !!target?.canDelete && !!canDelete && !accessDenied,
+    canShutdown: !!target?.canShutdown && canShutdown && !accessDenied,
+    shutdownUnavailable: target?.shutdownAvailable === false,
+  };
   if (selectedFleet) {
     const fleet = canView && !permissionsLoading ? list?.items.find(({ metadata }) => metadata.namespace === selectedFleet.namespace && metadata.name === selectedFleet.name) : undefined;
-    if (fleet) return <FleetDetail key={fleet.metadata.uid} fleet={fleet} memberApi={target?.swissPrefix && !accessDenied ? api : undefined} memberServicePath={memberServicePath}
+    if (fleet) return <FleetDetail actionAccess={actionAccess} key={fleet.metadata.uid} fleet={fleet} memberApi={target?.swissPrefix && !accessDenied ? api : undefined} memberServicePath={memberServicePath}
       playgroundPath={playgroundPath} invocationScope={invocation} error={error || backend?.error} onBack={back} onRefresh={refresh} />;
     const pending = permissionsLoading || (canView && loading);
     const denied = !canView || accessDenied;
@@ -105,10 +111,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canViewInstance
     memberServicePath={memberServicePath}
     playgroundPath={playgroundPath}
     canCreate={!!target?.canDeploy && canCreate && !accessDenied} onCreate={onCreate}
-    shutdownApi={canView && !accessDenied ? api : undefined}
-    canDelete={!!target?.canDelete && !!canDelete && !accessDenied}
-    canShutdown={!!target?.canShutdown && canShutdown && !accessDenied}
-    shutdownUnavailable={target?.shutdownAvailable === false}
+    {...actionAccess}
     onRefresh={canView ? () => { refresh(); setReload((value) => value + 1); } : undefined} />}
     </div>
   </div>;
