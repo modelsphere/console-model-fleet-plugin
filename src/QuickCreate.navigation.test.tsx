@@ -1086,9 +1086,10 @@ it("replaces default arrays verbatim in the YAML preview and Swiss request", asy
   ] });
 });
 
-it("uses the same copy icon in each YAML pane and copies the current draft without line numbers", async () => {
+it("keeps one copy icon in each YAML header and copies only that pane's visible YAML", async () => {
+  const defaults = "# chart\nreplicaCount: 1\n";
   const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
-    ? Response.json({ helmValues: { defaults: "replicaCount: 1\n", overrides: "" } })
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
     : base(path, init));
   await mount(test);
   await configure();
@@ -1102,11 +1103,20 @@ it("uses the same copy icon in each YAML pane and copies the current draft witho
   for (const icon of icons) {
     expect(icon.querySelector("svg")).not.toBeNull();
     expect(icon.getAttribute("aria-label")).toBe(icons[0].getAttribute("aria-label"));
-    expect(icon.closest(".ms-wizard-yaml-head")).toBeNull();
+    expect(icon.closest(".ms-wizard-yaml-head")).not.toBeNull();
   }
   const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-  await act(async () => icons[1].click());
-  expect(clipboard).toHaveBeenCalledExactlyOnceWith(draft);
+  for (const icon of icons) await act(async () => icon.click());
+  const preview = clipboard.mock.calls[2][0];
+  expect(clipboard.mock.calls[0][0]).toBe(defaults);
+  expect(clipboard.mock.calls[1][0]).toBe(draft);
+  expect(preview).toContain("# chart\n");
+  expect(parseValues(preview)).toMatchObject({ replicaCount: 2, serviceId: "draft-member", extra: true });
+  for (const icon of [icons[0], icons[2]]) {
+    await act(() => icon.closest("section")!.querySelector<HTMLElement>('[role="switch"]')!.click());
+    await act(async () => icon.click());
+  }
+  expect(clipboard.mock.calls.slice(3).map(([yaml]) => yaml)).toEqual(["replicaCount: 1\n", preview.replace("# chart\n", "")]);
   expect(field("自定义配置")?.value).toBe(draft);
 });
 

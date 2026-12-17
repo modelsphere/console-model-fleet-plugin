@@ -1459,20 +1459,37 @@ function useYamlView(yaml: string) {
   return { text, hideComments, setHideComments };
 }
 
+function YamlPaneHeader({ title, value, editable = false, children }: {
+  title: string;
+  value?: string;
+  editable?: boolean;
+  children?: ReactNode;
+}) {
+  const t = useT();
+  return (
+    <div className="ms-wizard-yaml-head">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium">{title}</span>
+          <Badge variant={editable ? "info" : "outline"}>{t(editable ? "wizard.yaml.editable" : "deploy.overrides.readOnly")}</Badge>
+        </div>
+        {children}
+      </div>
+      {value !== undefined && <CodeToolbar value={value} className="ml-1 shrink-0" />}
+    </div>
+  );
+}
+
 function ReadOnlyYamlHeader({ title, view }: { title: string; view: ReturnType<typeof useYamlView> }) {
   const t = useT();
   const id = useId();
   return (
-    <div className="ms-wizard-yaml-head flex-wrap">
-      <div className="flex items-center gap-2">
-        <span className="text-xs font-medium">{title}</span>
-        <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
-      </div>
+    <YamlPaneHeader title={title} value={view.text || undefined}>
       <div className="flex items-center gap-2">
         <label htmlFor={id} className="cursor-pointer text-xs">{t("wizard.yaml.hideComments")}</label>
         <Switch id={id} size="sm" aria-label={t("wizard.yaml.hideComments")} checked={view.hideComments} onCheckedChange={view.setHideComments} />
       </div>
-    </div>
+    </YamlPaneHeader>
   );
 }
 
@@ -1581,7 +1598,7 @@ export function WizardYamlWorkspace({
           <ReadOnlyYamlHeader title={t("wizard.yaml.defaults")} view={defaultView} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {defaultText ? (
-              <CodeBlock language="yaml" lineNumbers value={defaultView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
+              <CodeBlock language="yaml" lineNumbers toolbar={false} value={defaultView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
               <p className="p-3 text-xs text-muted-foreground">
                 {source?.loading ? t("deploy.overrides.loading") : t("deploy.overrides.notLoaded")}
@@ -1591,19 +1608,14 @@ export function WizardYamlWorkspace({
         </section>
 
         <section className="ms-wizard-yaml-pane" data-editable={editing} aria-label={t("wizard.yaml.custom")} {...paneEvents("custom")}>
-          <div className="ms-wizard-yaml-head flex-wrap">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
-              <Badge variant={editing ? "info" : "outline"}>{t(editing ? "wizard.yaml.editable" : "deploy.overrides.readOnly")}</Badge>
-            </div>
+          <YamlPaneHeader title={t("wizard.yaml.custom")} value={draft} editable={editing}>
             {!editing && (
               <Button type="button" size="xs" variant="outline" onClick={() => setEditing(true)}>
                 {t("deploy.overrides.editYaml")}
               </Button>
             )}
-          </div>
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            <CodeToolbar value={draft} className="absolute top-1.5 right-1.5 z-10" />
+          </YamlPaneHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <YamlTextarea
               ref={editorRef}
               lineNumbers
@@ -1620,7 +1632,7 @@ export function WizardYamlWorkspace({
           <ReadOnlyYamlHeader title={t("wizard.yaml.final")} view={finalView} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {finalPreview.text ? (
-              <CodeBlock language="yaml" lineNumbers value={finalView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
+              <CodeBlock language="yaml" lineNumbers toolbar={false} value={finalView.text} maxHeight="100%" className="min-h-0 flex-1 rounded-none border-0" />
             ) : (
               <p className="p-3 text-xs text-muted-foreground">{source?.data ? t("wizard.yaml.fixToPreview") : t(source?.loading ? "deploy.overrides.loading" : "deploy.overrides.notLoaded")}</p>
             )}
