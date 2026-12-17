@@ -300,3 +300,51 @@ func TestFleetChartLeastPrivilegeDefaultsAndOptInCleanup(t *testing.T) {
 		t.Fatalf("opt-in render missing expected resources: foundNS=%v foundCleanupDelete=%v", foundNS, foundCleanupDelete)
 	}
 }
+
+func TestFleetChartDefaultRendersWithoutSecretsOrVAPOnOlderKube(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	objs := renderFleetChart(t, "{}")
+	for _, obj := range objs {
+		kind, _ := obj["kind"].(string)
+		if kind == "ValidatingAdmissionPolicy" || kind == "ValidatingAdmissionPolicyBinding" {
+			t.Fatalf("chart must not render %s", kind)
+		}
+		if kind == "Role" || kind == "ClusterRole" {
+			rules, _ := obj["rules"].([]any)
+			for _, raw := range rules {
+				rule := raw.(map[string]any)
+				for _, res := range rule["resources"].([]any) {
+					if res == "secrets" {
+						t.Fatalf("unexpected secrets RBAC rule in %s %v: %v", kind, obj["metadata"], rule)
+					}
+				}
+			}
+		}
+	}
+	dir := filepath.Join("..", "..")
+	if out, err := exec.Command("helm", "template", "console", dir, "--namespace", "modelsphere", "--kube-version", "1.28.0").CombinedOutput(); err != nil {
+		t.Fatalf("expected Kubernetes 1.28 render to succeed: %v\n%s", err, out)
+	}
+}
+
+func TestFleetChartDefaultSwissBackendPrefix(t *testing.T) {
+	objs := renderFleetChart(t, "swiss:\n  endpoint: http://swissd.modelsphere.svc:8080\n")
+	for _, obj := range objs {
+		meta, _ := obj["metadata"].(map[string]any)
+		if obj["kind"] == "ConfigMap" && meta["name"] == "console-fleetd" {
+			cfg := loadRenderedConfig(t, obj)
+			if len(cfg.Backends) != 1 || cfg.Backends[0].Prefix != "/oapis/swiss.modelsphere.dev/v1alpha1" {
+				t.Fatalf("rendered swiss backends = %+v, want /oapis/swiss.modelsphere.dev/v1alpha1", cfg.Backends)
+			}
+			bad := *cfg
+			bad.Backends = []Backend{{Name: "swiss", URL: "http://swissd.modelsphere.svc:8080/api", Prefix: "/oapis/other.modelsphere.dev/v1alpha1"}}
+			if err := bad.Validate(); err == nil {
+				t.Fatal("expected non-canonical /oapis prefix to be rejected")
+			}
+			return
+		}
+	}
+	t.Fatal("console-fleetd ConfigMap not found")
+}

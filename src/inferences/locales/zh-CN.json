@@ -213,6 +213,8 @@
     "stalled": "未就绪"
   },
   "uninstall": {
+    "fleetMember": "此实例属于模型服务 {names}，请在模型服务中管理或删除。",
+    "fleetUnknown": "无法确认实例归属。卸载可能导致关联的模型服务中断。确认该实例独立部署后，再次点击卸载。",
     "title": "卸载推理实例",
     "description": "执行 helm uninstall：模型停止服务、Pod 被删除，release 旁的部署计划也会移除（操作记录保留）。重新安装需要重新加载权重，约 20–40 分钟。",
     "planError": "release 已卸载，但部署计划 ConfigMap 没能删除：{error}"
@@ -339,6 +341,34 @@
     "suppliedError": "读取用户提供的 values 失败：{error}"
   },
   "slo": {
+    "hint": "扩缩容器根据副本范围、延迟和吞吐量调整服务规模。保存时留空的字段保留原值。",
+    "cancel": "取消",
+    "close": "关闭",
+    "unregistered": "未注册",
+    "readOnly": "只读",
+    "highPriority": "高优先级",
+    "priorityHint": "开启设为 10，关闭设为 0。未切换时保留原优先级。",
+    "resetHint": "恢复默认 SLO 设置",
+    "revision": "版本 {revision}",
+    "boundType": "伸缩单位",
+    "boundsHint": "PD 部署按副本组或引擎总数计数。按并发数伸缩时，上限仍为副本数。",
+    "replica": "副本数",
+    "pdengine": "PD 引擎数",
+    "concurrency": "并发数",
+    "minimum": "下限",
+    "maximum": "上限",
+    "maxReplicas": "最多副本",
+    "maximumHint": "留空保留原上限。要清除上限，请重置 SLO。",
+    "ttft": "首个 Token 延迟",
+    "otps": "单请求输出速率",
+    "statistic": "统计方式",
+    "average": "平均值",
+    "latencyLimit": "延迟上限（秒）",
+    "throughputLimit": "速率下限（tok/s）",
+    "defaults": "使用扩缩容器默认值",
+    "addMetric": "添加指标",
+    "addNamedMetric": "添加 {label} 指标",
+    "removeMetric": "移除第 {index} 个 {label} 指标",
     "preview": "预览变更",
     "reset": "重置",
     "preparing": "正在生成预览…",
@@ -627,14 +657,13 @@
       "applyWith": "安装方式",
       "applyWithHint": "安装时确定：之后的升级和回滚都沿用",
       "applyWithDefault": "默认",
-      "applyWithExperimental": "实验性",
-      "applyWithExperimentalNote": "LLMService 为实验性功能",
+      "applyWithLegacy": "旧版",
       "applyWithMethod": {
         "helm": "Plan ConfigMap",
         "llmsvc": "LLMService"
       },
       "applyWithDesc": {
-        "helm": "swissd 执行 helm，计划存放在 release 旁的 ConfigMap",
+        "helm": "仍受支持。已有实例继续通过 swissd 执行 Helm 升级和回滚，计划保存在 ConfigMap 中。",
         "llmsvc": "swissd 写入 LLMService，由 llm-operator 执行 helm"
       },
       "applyWithBlocked": {

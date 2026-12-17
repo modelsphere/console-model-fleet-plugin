@@ -225,6 +225,8 @@
     "stalled": "Not ready"
   },
   "uninstall": {
+    "fleetMember": "This instance belongs to {names}. Manage or delete it from Model Serving.",
+    "fleetUnknown": "Could not verify whether a model service uses this instance. Uninstalling it may interrupt service. Confirm it is standalone before clicking Uninstall again.",
     "title": "Uninstall inference instance",
     "description": "Runs helm uninstall: the model stops serving, its pods are deleted, and the plan beside the release is removed (the audit log keeps the record). Installing it again reloads the weights, which takes 20–40 minutes.",
     "planError": "The release is gone, but its plan ConfigMap was not removed: {error}"
@@ -351,6 +353,34 @@
     "suppliedError": "Reading the supplied values failed: {error}"
   },
   "slo": {
+    "hint": "Scaling uses these bounds, latency and throughput targets. Blank fields keep their stored values.",
+    "cancel": "Cancel",
+    "close": "Close",
+    "unregistered": "Not registered",
+    "readOnly": "Read-only",
+    "highPriority": "High priority",
+    "priorityHint": "Switch on for priority 10 or off for 0. Leave unchanged to preserve the current priority.",
+    "resetHint": "Restore default SLO settings",
+    "revision": "Revision {revision}",
+    "boundType": "Scaling unit",
+    "boundsHint": "PD deployments count slices or engines. Concurrency uses a replica ceiling.",
+    "replica": "Replicas",
+    "pdengine": "PD engines",
+    "concurrency": "Concurrency",
+    "minimum": "Minimum",
+    "maximum": "Maximum",
+    "maxReplicas": "Max replicas",
+    "maximumHint": "Leave blank to keep the current limit. Reset the SLO to clear it.",
+    "ttft": "Time to first token",
+    "otps": "Output tokens per second per request",
+    "statistic": "Statistic",
+    "average": "Average",
+    "latencyLimit": "Latency limit (s)",
+    "throughputLimit": "Minimum rate (tok/s)",
+    "defaults": "Using scaler defaults",
+    "addMetric": "Add metric",
+    "addNamedMetric": "Add {label} metric",
+    "removeMetric": "Remove {label} metric {index}",
     "preview": "Preview",
     "reset": "Reset",
     "preparing": "Preparing…",
@@ -639,14 +669,13 @@
       "applyWith": "Install method",
       "applyWithHint": "Fixed at install: upgrades and rollbacks stay on it",
       "applyWithDefault": "default",
-      "applyWithExperimental": "Experimental",
-      "applyWithExperimentalNote": "LLMService is experimental",
+      "applyWithLegacy": "Legacy",
       "applyWithMethod": {
         "helm": "Plan ConfigMap",
         "llmsvc": "LLMService"
       },
       "applyWithDesc": {
-        "helm": "swissd runs helm; the plan sits in a ConfigMap beside the release",
+        "helm": "Still supported. Existing releases continue to use swissd for Helm upgrades and rollbacks, with plans stored in ConfigMaps.",
         "llmsvc": "llm-operator runs helm from an LLMService swissd writes"
       },
       "applyWithBlocked": {
