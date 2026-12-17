@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
   CodeBlock,
   FieldSelect,
@@ -15,6 +16,7 @@ import {
   FormSection,
   SectionCard,
   Spinner,
+  useCopy,
 } from "@modelsphere/ui";
 import type {
   DraftMemberConfigEditorProps,
@@ -218,6 +220,38 @@ export function MemberConfigEditor(props: InferenceMemberConfigEditorProps) {
   );
 }
 
+function useYamlFullscreen() {
+  const editor = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    const element = editor.current;
+    if (!fullscreen || !element) return;
+    const onChange = () => {
+      if (document.fullscreenElement !== element) setFullscreen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFullscreen(false);
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      document.removeEventListener("keydown", onKeyDown);
+      if (document.fullscreenElement === element) void document.exitFullscreen();
+    };
+  }, [fullscreen]);
+
+  function toggleFullscreen() {
+    if (!fullscreen) {
+      // The fixed layout also fills the window in hosts that deny native fullscreen.
+      void editor.current?.requestFullscreen?.().catch(() => {});
+    }
+    setFullscreen(!fullscreen);
+  }
+  return { editor, fullscreen, toggleFullscreen, exitFullscreen: () => setFullscreen(false) };
+}
+
 function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const t = useT();
   const [context, setContext] = useState<Context>();
@@ -234,7 +268,8 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const [step, setStep] = useState<WizardStep>("basics");
   const [yamlMode, setYamlMode] = useState(false);
   const [yamlBuffer, setYamlBuffer] = useState<string>();
-  const [maximized, setMaximized] = useState(false);
+  const { editor, fullscreen, toggleFullscreen, exitFullscreen } = useYamlFullscreen();
+  const { copy, copied, failed } = useCopy();
   const [versions, setVersions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [recipeLoading, setRecipeLoading] = useState(false);
@@ -925,13 +960,23 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       disabledReason={pd?.enabled ? t("wizard.scale.pdUnsupported") : budget?.lws ? t("wizard.scale.lwsUnsupported") : undefined}
     />
   );
+  const yamlTitle = (
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
+      <span role="status" className={failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+        {t(copied ? "wizard.yaml.copied" : failed ? "wizard.yaml.copyFailed" : "wizard.yaml.locate")}
+      </span>
+      <span className="text-xs text-muted-foreground">{t("deploy.overrides.warning")}</span>
+    </div>
+  );
   return (
     <div
-      className={maximized ? (props.inline ? "fleet-inline-editor-maximized flex flex-col gap-4 bg-background p-6" : "fixed inset-0 z-[100] flex flex-col gap-4 bg-background p-6") : "flex h-full min-h-0 flex-col gap-4"}
+      ref={editor}
+      className={`flex h-full min-h-0 flex-col gap-4${fullscreen ? " ms-wizard-yaml-fullscreen" : ""}`}
       aria-label="编辑服务配置"
     >
       <div className={props.inline ? "fleet-member-toolbar flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-2.5" : undefined}>
-        {props.inline && yamlMode && <strong className="text-sm">YAML 配置</strong>}
+        {props.inline && yamlMode && yamlTitle}
       {(!props.inline || !yamlMode) && <nav className={props.inline ? "flex min-w-0 items-center gap-1" : "flex shrink-0 flex-wrap gap-2"} aria-label="配置章节">
         {WIZARD_STEPS.filter((item) => !props.inline || item !== "review").map((item) => (
           <Button
@@ -946,7 +991,25 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
           </Button>
         ))}
       </nav>}
-        {props.inline && <div className="flex shrink-0 items-center gap-2">{!yamlMode && props.toolbarActions}{yamlMode && <Button type="button" size="sm" variant="ghost" onClick={() => setMaximized(!maximized)}>{maximized ? "还原" : "最大化"}</Button>}<Button type="button" size="sm" variant={yamlMode ? "secondary" : "ghost"} onClick={() => { if (yamlMode) setMaximized(false); setYamlBuffer(undefined); setYamlMode(!yamlMode); }} aria-pressed={yamlMode}>{t("deploy.overrides.editYaml")}</Button></div>}
+        {props.inline && (
+          <div className="flex shrink-0 items-center gap-2">
+            {!yamlMode && props.toolbarActions}
+            {yamlMode && (
+              <Button type="button" size="sm" variant="ghost" onClick={toggleFullscreen} aria-pressed={fullscreen}>
+                {t(fullscreen ? "wizard.yaml.exitFullscreen" : "wizard.yaml.fullscreen")}
+              </Button>
+            )}
+            <Button type="button" size="sm" variant={yamlMode ? "secondary" : "ghost"} aria-pressed={yamlMode}
+              onClick={() => {
+                exitFullscreen();
+                setYamlBuffer(undefined);
+                setYamlMode(!yamlMode);
+              }}
+            >
+              {t("deploy.overrides.editYaml")}
+            </Button>
+          </div>
+        )}
       </div>
       <div className={props.inline ? `min-h-0 flex-1 overflow-y-auto px-5 pb-4${yamlMode ? " ms-wizard-yaml-body" : ""}` : "min-h-0 flex-1 overflow-y-auto"}>
         {(error || (props.inline && props.draft?.error)) && (
@@ -972,8 +1035,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                 initiallyEditing
                 draft={draftText()}
                 onDraftChange={editDraft}
-                engine={variant.engine}
-                chartLabel={`${variant.chart.name} ${variant.chart.version}`}
+                onCopyField={copy}
                 source={helmSource}
                 onRetry={helm.retry}
               />
@@ -1236,11 +1298,17 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                     </div>
                   </dl>
                 </SectionCard>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {yamlTitle}
+                  <div className="flex items-center gap-2">
+                    <Badge variant="info">{variant.engine || "-"}</Badge>
+                    <Badge variant="outline">{variant.chart.name} {variant.chart.version}</Badge>
+                  </div>
+                </div>
                 <WizardYamlWorkspace
                   draft={form.edits}
                   onDraftChange={(edits) => change({ edits })}
-                  engine={variant.engine}
-                  chartLabel={`${variant.chart.name} ${variant.chart.version}`}
+                  onCopyField={copy}
                   source={{
                     data: {
                       defaults: valuesYaml(variant.values ?? {}),

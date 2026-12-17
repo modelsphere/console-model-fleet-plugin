@@ -220,6 +220,14 @@
     opacity: 0.5;
   }
 
+  .ms-wizard-yaml-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: var(--card);
+    overflow: hidden;
+  }
+
   .ms-wizard-yaml-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

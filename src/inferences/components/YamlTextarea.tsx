@@ -1,4 +1,4 @@
-import { memo, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties } from "react";
+import { memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
 import { cn, highlightLine } from "@modelsphere/ui";
 import { flashYamlLine } from "./yamlNavigation";
 
@@ -20,22 +20,29 @@ export interface YamlTextareaHandle {
 
 // Only the native textarea scrolls. Move the syntax layer by the exact same
 // amount, without a second scroll range that could clamp at a different end.
-export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria }: {
+export function YamlTextarea({ value, onChange, invalid, lineNumbers, className, ref, ...aria }: {
   value: string;
   onChange?: (value: string) => void;
   invalid?: boolean;
+  lineNumbers?: boolean;
   className?: string;
   "aria-label"?: string;
   ref?: React.Ref<YamlTextareaHandle>;
 }) {
+  const lines = value.split("\n");
+  const numbers = useMemo(() => lineNumbers
+    ? Array.from({ length: lines.length }, (_, i) => i + 1).join("\n")
+    : undefined, [lineNumbers, lines.length]);
+  const numbersRef = useRef<HTMLDivElement>(null);
   const linesRef = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   function alignHighlight() {
     const ta = area.current;
     if (!ta || !linesRef.current) return;
     linesRef.current.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
+    if (numbersRef.current) numbersRef.current.style.transform = `translateY(${-ta.scrollTop}px)`;
   }
-  useLayoutEffect(alignHighlight, [value]);
+  useLayoutEffect(alignHighlight, [value, lineNumbers]);
   useImperativeHandle(ref, () => ({
     jumpTo(line, select = true) {
       // The layer under the text has a row per line, so its offset is the line's.
@@ -57,37 +64,56 @@ export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria
   }), []);
   return (
     <div
-      className={cn("relative overflow-hidden rounded-md border border-input font-code", invalid && "border-destructive", className)}
+      className={cn("relative flex overflow-hidden rounded-md border border-input font-code", invalid && "border-destructive", className)}
       style={{ background: "var(--code-bg)", color: "var(--code-fg)" }}
     >
-      <pre aria-hidden className="pointer-events-none absolute inset-0 m-0 font-code" style={{ overflow: "clip" }}>
-        <div ref={linesRef} style={{ ...CODE, width: "max-content", minWidth: "100%" }}>
-          {value.split("\n").map((line, i) => (
-            <Line key={i} text={line} />
-          ))}
+      {lineNumbers && (
+        <div
+          aria-hidden
+          className="ms-yaml-line-numbers shrink-0 select-none text-right"
+          style={{
+            ...CODE,
+            padding: "8px 0 8px 12px",
+            color: "var(--code-line-number)",
+            overflow: "clip",
+            // Keep long documents from expanding the editor's flex row.
+            contain: "size",
+            width: `calc(${String(lines.length).length}ch + 12px)`,
+          }}
+        >
+          <div ref={numbersRef}>{numbers}</div>
         </div>
-      </pre>
-      <textarea
-        ref={area}
-        {...aria}
-        aria-invalid={invalid || undefined}
-        value={value}
-        readOnly={!onChange}
-        onChange={(e) => onChange?.(e.target.value)}
-        onScroll={alignHighlight}
-        spellCheck={false}
-        wrap="off"
-        className="absolute inset-0 m-0 size-full resize-none overflow-auto font-code outline-none selection:bg-primary/25"
-        style={{
-          ...CODE,
-          background: "transparent",
-          color: "transparent",
-          WebkitTextFillColor: "transparent",
-          caretColor: "var(--code-fg)",
-          overscrollBehavior: "none",
-          overflowAnchor: "none",
-        }}
-      />
+      )}
+      <div className="relative min-w-0 flex-1">
+        <pre aria-hidden className="pointer-events-none absolute inset-0 m-0 font-code" style={{ overflow: "clip" }}>
+          <div ref={linesRef} style={{ ...CODE, width: "max-content", minWidth: "100%" }}>
+            {lines.map((line, i) => (
+              <Line key={i} text={line} />
+            ))}
+          </div>
+        </pre>
+        <textarea
+          ref={area}
+          {...aria}
+          aria-invalid={invalid || undefined}
+          value={value}
+          readOnly={!onChange}
+          onChange={(e) => onChange?.(e.target.value)}
+          onScroll={alignHighlight}
+          spellCheck={false}
+          wrap="off"
+          className="absolute inset-0 m-0 size-full resize-none overflow-auto font-code outline-none selection:bg-primary/25"
+          style={{
+            ...CODE,
+            background: "transparent",
+            color: "transparent",
+            WebkitTextFillColor: "transparent",
+            caretColor: "var(--code-fg)",
+            overscrollBehavior: "none",
+            overflowAnchor: "none",
+          }}
+        />
+      </div>
     </div>
   );
 }

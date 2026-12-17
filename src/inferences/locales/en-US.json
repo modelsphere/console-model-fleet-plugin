@@ -1535,6 +1535,8 @@
     },
     "yaml": {
       "title": "YAML configuration",
+      "fullscreen": "Fullscreen",
+      "exitFullscreen": "Exit fullscreen",
       "locate": "Click a field to locate it in the other panes. Double-click to copy its value and parent structure.",
       "hideComments": "Hide comments",
       "copied": "Copied the field and its parent structure.",

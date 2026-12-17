@@ -17,7 +17,6 @@ import {
   Input,
   SectionCard,
   Switch,
-  useCopy,
 } from "@modelsphere/ui";
 import { RefreshCw, Search, TriangleAlert } from "lucide-react";
 import type {
@@ -1481,18 +1480,16 @@ export function WizardYamlWorkspace({
   initiallyEditing = false,
   draft,
   onDraftChange,
+  onCopyField,
   onRetry,
   source,
-  engine,
-  chartLabel,
 }: {
   initiallyEditing?: boolean;
   draft: string;
   onDraftChange: (text: string) => void;
+  onCopyField: (yaml: string) => void;
   onRetry?: () => void;
   source?: HelmValuesSource;
-  engine: string;
-  chartLabel: string;
 }) {
   const t = useT();
   const [editing, setEditing] = useState(initiallyEditing);
@@ -1500,7 +1497,6 @@ export function WizardYamlWorkspace({
   const defaultsRef = useRef<HTMLElement>(null);
   const finalRef = useRef<HTMLElement>(null);
   const pendingClick = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const { copy, copied, failed } = useCopy();
   const parsed = useMemo(() => readYaml(draft), [draft]);
 
   const defaultText = source?.data?.defaults ?? "";
@@ -1553,7 +1549,7 @@ export function WizardYamlWorkspace({
       const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
       if (!field) return;
       if (event.type === "dblclick") {
-        if (source.values) void copy(fieldYaml(source.values, field));
+        if (source.values) onCopyField(fieldYaml(source.values, field));
         return;
       }
       // A double-click starts with a click. Leave the other panes in place
@@ -1565,22 +1561,6 @@ export function WizardYamlWorkspace({
 
   return (
     <div className="ms-wizard-yaml-workspace flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-baseline gap-2">
-            <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
-            <span role="status" className={failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-              {t(copied ? "wizard.yaml.copied" : failed ? "wizard.yaml.copyFailed" : "wizard.yaml.locate")}
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">{t("deploy.overrides.warning")}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge variant="info">{engine || "-"}</Badge>
-          <Badge variant="outline">{chartLabel || "-"}</Badge>
-        </div>
-      </div>
-
       <KeySearch
         search={query => searchYamlFields([panes.defaults.keys, panes.custom.keys, panes.final.keys], query)}
         onJump={key => locate(key.path)}
@@ -1628,6 +1608,7 @@ export function WizardYamlWorkspace({
           <div className="flex min-h-0 flex-1 p-2">
             <YamlTextarea
               ref={editorRef}
+              lineNumbers
               aria-label={t("wizard.yaml.custom")}
               invalid={Boolean(parsed.error)}
               value={draft}

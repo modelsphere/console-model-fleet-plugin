@@ -419,6 +419,37 @@ it.each([
   expect(planValues(plan).localKVOffload).toMatchObject({ enabled: true, ...(target === "H800" ? { hicache: { size: 96 } } : { mooncakeStore: { globalSegmentSize: "96GB" } }) });
 });
 
+it("places YAML guidance in one toolbar and follows native fullscreen and Escape without remounting the editor", async () => {
+  await mount(harness());
+  await configure();
+  await click("编辑 YAML");
+  const editor = field("自定义配置") as HTMLTextAreaElement;
+  const panel = editor.closest<HTMLElement>('[aria-label="编辑服务配置"]')!;
+  const toolbar = panel.querySelector(".fleet-member-toolbar")!;
+  expect(panel.textContent?.match(/YAML 配置/g)).toHaveLength(1);
+  expect(toolbar.textContent).toContain("单击字段在其他栏定位");
+  expect(toolbar.textContent).toContain("覆盖值优先于表单");
+  expect(panel.querySelector(".ms-wizard-yaml-workspace")?.firstElementChild?.querySelector('[role="combobox"]')).not.toBeNull();
+  await input("自定义配置", "engine:\n\n  port: 80\n");
+  expect(panel.querySelector(".ms-yaml-line-numbers")?.textContent).toBe("1\n2\n3\n4");
+  editor.setSelectionRange(3, 5);
+  const request = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Fullscreen disabled"));
+  Object.defineProperty(panel, "requestFullscreen", { value: request });
+  await click("全屏");
+  expect(request).toHaveBeenCalledOnce();
+  expect(button("退出全屏").getAttribute("aria-pressed")).toBe("true");
+  await act(() => { document.dispatchEvent(new Event("fullscreenchange")); });
+  expect(button("全屏").getAttribute("aria-pressed")).toBe("false");
+
+  await click("全屏");
+  expect(panel.classList.contains("ms-wizard-yaml-fullscreen")).toBe(true);
+  await act(() => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(panel.classList.contains("ms-wizard-yaml-fullscreen")).toBe(false);
+  expect(field("自定义配置")).toBe(editor);
+  expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 5]);
+  expect(editor.value).toBe("engine:\n\n  port: 80\n");
+});
+
 it("preserves invalid YAML across member switches and step remounts, restores layout, and blocks review until corrected", async () => {
   const test = harness();
   await mount(test);
@@ -431,13 +462,13 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   expect(container.textContent).not.toContain("高级编辑");
   expect(field("自定义配置")?.readOnly).toBe(false);
   await input("自定义配置", "model: [");
-  await click("最大化");
-  expect(container.querySelector(".fleet-inline-editor-maximized")).not.toBeNull();
-  await click("还原");
-  expect(container.querySelector(".fleet-inline-editor-maximized")).toBeNull();
-  await click("最大化");
+  await click("全屏");
+  expect(container.querySelector(".ms-wizard-yaml-fullscreen")).not.toBeNull();
+  await click("退出全屏");
+  expect(container.querySelector(".ms-wizard-yaml-fullscreen")).toBeNull();
+  await click("全屏");
   await click("编辑 YAML");
-  expect(container.querySelector(".fleet-inline-editor-maximized")).toBeNull();
+  expect(container.querySelector(".ms-wizard-yaml-fullscreen")).toBeNull();
   await click("配置 A100");
   await click("编辑 YAML");
   await input("自定义配置", "env:\n  - name: ONLY_A100\n    value: kept\n");
