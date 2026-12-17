@@ -353,6 +353,11 @@
     margin-block-start: calc(calc(var(--spacing, 0.25rem) * 2) * var(--tw-space-y-reverse));
     margin-block-end: calc(calc(var(--spacing, 0.25rem) * 2) * calc(1 - var(--tw-space-y-reverse)));
   }
+  :where(.fleet\:space-y-2\.5 > :not(:last-child)) {
+    --tw-space-y-reverse: 0;
+    margin-block-start: calc(calc(var(--spacing, 0.25rem) * 2.5) * var(--tw-space-y-reverse));
+    margin-block-end: calc(calc(var(--spacing, 0.25rem) * 2.5) * calc(1 - var(--tw-space-y-reverse)));
+  }
   :where(.fleet\:space-y-3 > :not(:last-child)) {
     --tw-space-y-reverse: 0;
     margin-block-start: calc(calc(var(--spacing, 0.25rem) * 3) * var(--tw-space-y-reverse));
@@ -610,6 +615,9 @@
   .fleet\:pt-0\.5 {
     padding-top: calc(var(--spacing, 0.25rem) * 0.5);
   }
+  .fleet\:pt-2 {
+    padding-top: calc(var(--spacing, 0.25rem) * 2);
+  }
   .fleet\:pt-3 {
     padding-top: calc(var(--spacing, 0.25rem) * 3);
   }
@@ -755,6 +763,12 @@
   .fleet\:tabular-nums {
     --tw-numeric-spacing: tabular-nums;
     font-variant-numeric: var(--tw-ordinal,) var(--tw-slashed-zero,) var(--tw-numeric-figure,) var(--tw-numeric-spacing,) var(--tw-numeric-fraction,);
+  }
+  .fleet\:underline {
+    text-decoration-line: underline;
+  }
+  .fleet\:underline-offset-2 {
+    text-underline-offset: 2px;
   }
   .fleet\:underline-offset-4 {
     text-underline-offset: 4px;

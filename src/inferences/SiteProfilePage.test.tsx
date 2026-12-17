@@ -51,6 +51,9 @@ describe("SiteProfilePage inputs", () => {
     expect(html).toContain('data-category="placement"');
     expect(html).toContain('data-category="defaults"');
     expect(html).toContain('data-config-key="placement"');
+    expect(html).toContain('data-config-key="model.downloadSource"');
+    expect(html).toContain("ModelScope（国内）");
+    expect(html).toContain("Hugging Face");
     expect(html).toContain('data-config-key="defaults.cart"');
     expect(html).toContain('role="switch"');
     expect(html).toContain("编辑 YAML");

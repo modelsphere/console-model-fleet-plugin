@@ -57,6 +57,13 @@ import type { ProfileSectionKey } from "@inferences/components/ProfileForm";
 import { catalogTokenKey, listSecrets } from "@inferences/catalog-write-api";
 import { markedWritable } from "@inferences/catalog-write-lib";
 import { answerText, siteInputList } from "@swiss/lib/inputs";
+import {
+  getModelDownloadSource,
+  MODEL_DOWNLOAD_SOURCE_OPTIONS,
+  setModelDownloadSource,
+  subscribeModelDownloadSource,
+  type ModelDownloadSource,
+} from "../modelDownloadConfig";
 import "./site-profile.css";
 
 type CategoryId = "placement" | "catalog" | "deploy" | "defaults" | "routing" | "scaling" | "other";
@@ -172,7 +179,10 @@ function ProfileSettingsView({
   const [category, setCategory] = useState<"" | CategoryId>("");
   const [query, setQuery] = useState("");
   const [savingFeatures, setSavingFeatures] = useState<Record<string, number>>({});
+  const [downloadSource, setDownloadSource] = useState<ModelDownloadSource>(() => getModelDownloadSource());
   const contentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => subscribeModelDownloadSource(setDownloadSource), []);
   const latestProfileRef = useRef(p);
   const pendingCountRef = useRef(0);
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -353,6 +363,42 @@ function ProfileSettingsView({
         { label: f("overrides"), value: kv(p.model?.overrides) },
       ]),
       edit: { kind: "section", section: "model", title: t("profile.groups.model"), description: t("profile.hints.model") },
+    },
+    {
+      key: "model.downloadSource",
+      category: "catalog",
+      title: t("profile.groups.modelDownloadSource"),
+      description: t("profile.hints.modelDownloadSource"),
+      searchText: [
+        t("profile.groups.modelDownloadSource"),
+        t("profile.hints.modelDownloadSource"),
+        "modelscope",
+        "huggingface",
+        "国内",
+        "下载源",
+      ].join(" "),
+      summary: (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("profile.groups.modelDownloadSource")}>
+          {MODEL_DOWNLOAD_SOURCE_OPTIONS.map((option) => {
+            const active = downloadSource === option.value;
+            return (
+              <Button
+                key={option.value}
+                type="button"
+                size="sm"
+                variant={active ? "default" : "outline"}
+                aria-pressed={active}
+                onClick={() => {
+                  setDownloadSource(option.value);
+                  setModelDownloadSource(option.value);
+                }}
+              >
+                {option.shortLabel}
+              </Button>
+            );
+          })}
+        </div>
+      ),
     },
     {
       key: "inputs",

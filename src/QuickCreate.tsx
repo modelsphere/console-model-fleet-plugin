@@ -1,6 +1,8 @@
 import type { MemberConfigDraft, InferenceMemberConfigAdapter } from "./memberConfigTypes";
 import { DraftMemberConfigEditor } from "./inferences/components/MemberConfigEditor";
 import { stringify } from "yaml";
+import { canPlacePlanWeightTopology, derivePlanWeightTopology } from "./memberConfig";
+import { parseValues } from "./inferences/override-yaml";
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import {
   Alert, AlertDescription, Badge, Button, CodeBlock, ConfirmDialog, Empty, EmptyHeader, EmptyTitle,
@@ -10,13 +12,31 @@ import {
 } from "@modelsphere/ui";
 import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight, Pencil, Pin, Search, X } from "lucide-react";
 import { buildExecutionSteps } from "./executionSteps";
-import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type SwissNode, type SwissPlanRequest } from "./api";
-import { DEFAULT_MODEL_LABEL_PREFIX, formatModelSize, groupDownloadedPaths, matchesCatalogModel, normalizeModelPath, resolveModelWeightLabel } from "./modelStore";
+import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type ModelStoreConfig, type SwissNode, type SwissPlanRequest } from "./api";
+import {
+  assessMemberWeightAvailability,
+  DEFAULT_MODEL_LABEL_PREFIX,
+  deriveModelLabelFromLocalPath,
+  formatModelSize,
+  groupDownloadedPaths,
+  matchesCatalogModel,
+  matchesHostnameConstraint,
+  normalizeModelPath,
+  resolveModelWeightLabel,
+  type MemberWeightAvailability,
+  type WeightCandidateNode,
+} from "./modelStore";
+import {
+  getModelDownloadSource,
+  MODEL_DOWNLOAD_SOURCE_OPTIONS,
+  subscribeModelDownloadSource,
+  type ModelDownloadSource,
+} from "./modelDownloadConfig";
 import { bindSingleBackend, resolveTargetApi } from "./singleBackend";
 import { countRange, usesDefaultCeiling } from "./replicaBounds";
 import { DeploymentReview, totalCardRange, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
-  candidateServiceNames, isServiceNameConflictError, defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, isPdRecipe, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeUnitCards, resourceRange, startExecution,
+  candidateServiceNames, isServiceNameConflictError, defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, isPdRecipe, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeUnitCards, recipeUnitNodes, resourceRange, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
   type OperationActor, type PdSpec, type Preview, type Recipe, type WizardData, type WizardModel, type WizardSiteData,
 } from "./creation";
@@ -392,6 +412,20 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   </>;
 }
 
+function nodeMatchesGpuGroup(
+  node: SwissNode,
+  group: Pick<GpuGroup, "product" | "resource">,
+): node is SwissNode & { Name: string } {
+  return Boolean(
+    node.Name &&
+    node.Ready &&
+    node.Schedulable &&
+    node.GPUs > 0 &&
+    node.GPUProduct === group.product &&
+    (!group.resource || (node.GPUResource ?? "") === group.resource),
+  );
+}
+
 function eligibleNodesSatisfyCapacity(
   resolvedNodes: readonly string[],
   clusterNodes: readonly SwissNode[],
@@ -402,13 +436,7 @@ function eligibleNodesSatisfyCapacity(
   if (!clusterNodes.length) return true;
   const eligibleSet = new Set(resolvedNodes);
   const matchingNodes = clusterNodes.filter(
-    (node) =>
-      node.Name &&
-      node.Ready &&
-      node.Schedulable &&
-      node.GPUs > 0 &&
-      node.GPUProduct === group.product &&
-      eligibleSet.has(node.Name),
+    (node) => nodeMatchesGpuGroup(node, group) && eligibleSet.has(node.Name),
   );
   if (!matchingNodes.length) return false;
   const cardsByNode = matchingNodes.map((node) => node.GPUs);
@@ -423,10 +451,10 @@ function eligibleNodesSatisfyCapacity(
   return !resourceRange(selection, recipe, constrainedGroup).error;
 }
 
-function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, prefillRevision, downloadedModels, clusterNodes, onDraft, onValidity, onSelection }: {
+function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, prefillRevision, downloadedModels, modelStoreConfig, clusterNodes, onDraft, onValidity, onSelection }: {
   api: FleetApi; model: WizardModel; rows: SelectionRow[]; groups: Record<string, GroupDraft>; drafts: Record<string, MemberConfigDraft>;
   focused?: string; onFocus: (id: string) => void; serviceModelName: string; prefill?: CreationPrefill; prefillRevision: number;
-  downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[];
+  downloadedModels: DownloadedModelFile[]; modelStoreConfig?: ModelStoreConfig; clusterNodes: SwissNode[];
   onDraft: (id: string, draft: MemberConfigDraft) => void; onValidity: (id: string, valid: boolean) => void;
   onSelection: (id: string, selection: {recipeId?: string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
@@ -435,18 +463,14 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
   const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
   const visibleDownloads = showAllDownloads || !matchingDownloads.length ? groupedDownloads : matchingDownloads;
-  const compatibleNodeNamesFor = (groupProduct: string) =>
+  const compatibleNodeNamesFor = (group: Pick<GpuGroup, "product" | "resource">) =>
     clusterNodes.length
-      ? new Set(
-          clusterNodes
-            .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === groupProduct)
-            .map((node) => node.Name!),
-        )
+      ? new Set(clusterNodes.filter((node) => nodeMatchesGpuGroup(node, group)).map((node) => node.Name))
       : undefined;
   const renderLocalPathHelper = (row: SelectionRow) => {
     if (!groupedDownloads.length) return undefined;
     const groupProduct = row.group.product;
-    const compatibleNodeNames = compatibleNodeNamesFor(groupProduct);
+    const compatibleNodeNames = compatibleNodeNamesFor(row.group);
     const currentSelection = drafts[row.group.id]?.selection
       ? { ...drafts[row.group.id].selection, groupId: row.group.id }
       : row.selection;
@@ -553,14 +577,14 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
     </button>)}</aside>
     <div className="fleet-member-editor">
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} clusterNodes={clusterNodes} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} downloadedModels={downloadedModels} modelStoreConfig={modelStoreConfig} clusterNodes={clusterNodes} localPathHelper={renderLocalPathHelper(row)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
 }
 
-function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, downloadedModels, clusterNodes, localPathHelper, onDraft, onValidity, onSelection}: {
-  api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[];
+function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, downloadedModels, modelStoreConfig, clusterNodes, localPathHelper, onDraft, onValidity, onSelection}: {
+  api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; downloadedModels: DownloadedModelFile[]; modelStoreConfig?: ModelStoreConfig; clusterNodes: SwissNode[];
   localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   onDraft: (id: string,draft:MemberConfigDraft) => void; onValidity: (id:string,valid:boolean) => void; onSelection: (id:string,selection:{recipeId?:string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
@@ -575,13 +599,9 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
   const compatibleNodeNames = useMemo(
     () =>
       clusterNodes.length
-        ? new Set(
-            clusterNodes
-              .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === active.group.product)
-              .map((node) => node.Name!),
-          )
+        ? new Set(clusterNodes.filter((node) => nodeMatchesGpuGroup(node, active.group)).map((node) => node.Name))
         : undefined,
-    [clusterNodes, active.group.product],
+    [clusterNodes, active.group],
   );
   const selRecipeId = draft?.selection.recipeId ?? active.selection.recipeId;
   const selRecipeVersion = draft?.selection.recipeVersion ?? active.selection.recipeVersion;
@@ -621,12 +641,21 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
         localPath: normalized || undefined,
         preferredNodes: compatibleNodeNames,
       });
-      if (!resolved || !eligibleNodesSatisfyCapacity(resolved.nodes, clusterNodes, active.group, active.recipe, currentSelection)) {
-        return undefined;
+      if (resolved && eligibleNodesSatisfyCapacity(resolved.nodes, clusterNodes, active.group, active.recipe, currentSelection)) {
+        return `${resolved.labelPrefix}/${resolved.modelKey}`;
       }
-      return `${resolved.labelPrefix}/${resolved.modelKey}`;
+      if (modelStoreConfig?.available && modelStoreConfig.modelDirs.length > 0 && normalized) {
+        const derived = deriveModelLabelFromLocalPath(
+          normalized,
+          modelStoreConfig.modelDirs,
+          modelStoreConfig.labelPrefix,
+          { strictOrgName: true },
+        );
+        if (derived) return derived.fullLabel;
+      }
+      return undefined;
     };
-  }, [prefill?.localPath, prefill?.modelKey, prefill?.labelPrefix, downloadedModels, model, compatibleNodeNames, clusterNodes, active.group, active.recipe, currentSelection]);
+  }, [prefill?.localPath, prefill?.modelKey, prefill?.labelPrefix, downloadedModels, modelStoreConfig, model, compatibleNodeNames, clusterNodes, active.group, active.recipe, currentSelection]);
   return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={effectivePrefill} resolveModelLabel={resolveModelLabel} localPathHelper={localPathHelper}
     onDraftChange={(next) => onDraft(active.group.id,next)} onValidityChange={(valid) => onValidity(active.group.id,valid)} onSelectionChange={(selection) => onSelection(active.group.id,selection)}/>;
 }
@@ -857,8 +886,17 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [inventory, setInventory] = useState<GpuGroup[]>();
   const [inventoryError, setInventoryError] = useState("");
   const [inventoryReload, setInventoryReload] = useState(0);
-  const [downloadedModels, setDownloadedModels] = useState<DownloadedModelFile[]>([]);
+  const [allModelFiles, setAllModelFiles] = useState<DownloadedModelFile[]>([]);
+  const [modelStoreConfig, setModelStoreConfig] = useState<ModelStoreConfig>();
+  const [downloadSource, setDownloadSource] = useState<ModelDownloadSource>(() => getModelDownloadSource());
+  const [autoDownload, setAutoDownload] = useState(true);
+  const [downloadNotice, setDownloadNotice] = useState("");
   const [clusterNodes, setClusterNodes] = useState<SwissNode[]>([]);
+  const downloadedModels = useMemo(
+    () => allModelFiles.filter((file) => !file.state || file.state.toLowerCase() === "ready"),
+    [allModelFiles],
+  );
+  useEffect(() => subscribeModelDownloadSource(setDownloadSource), []);
   const [weightDefaults, setWeightDefaults] = useState<{ recipeKey: string; paths: string[] }>();
   const [recoveryContext, setRecoveryContext] = useState<SiteContext>();
   const [recoveryApi, setRecoveryApi] = useState<FleetApi>();
@@ -902,6 +940,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [problem, setProblem] = useState("");
   const [persistenceError, setPersistenceError] = useState("");
   const inFlight = useRef(false);
+  const submitting = useRef(false);
   const operation = useRef<AbortController>(null);
   const mounted = useRef(false);
   const completedId = useRef<string>(undefined);
@@ -1032,8 +1071,16 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   useEffect(() => {
     if (!needsInventory || !canCreate || !site?.allowDeploy || !selectedApi) return;
     const controller = new AbortController();
-    selectedApi.listDownloadedModels?.(controller.signal).then((items) => {
-      if (!controller.signal.aborted) setDownloadedModels(items);
+    setModelStoreConfig(undefined);
+    setAllModelFiles([]);
+    selectedApi.getModelStoreConfig?.(controller.signal).then((cfg) => {
+      if (!controller.signal.aborted) setModelStoreConfig(cfg);
+    }, () => {});
+    const filesPromise = selectedApi.listModelFiles
+      ? selectedApi.listModelFiles(controller.signal)
+      : selectedApi.listDownloadedModels?.(controller.signal);
+    filesPromise?.then((items) => {
+      if (!controller.signal.aborted) setAllModelFiles(items);
     }, () => {});
     selectedApi.listNodes?.(controller.signal).then((nodes) => {
       if (!controller.signal.aborted) setClusterNodes(nodes);
@@ -1183,7 +1230,19 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
             : undefined;
           const memberModelLabels: Record<string, string> = {};
           for (const row of rows) {
-            const rawPath = drafts[row.group.id]?.planRequest?.localPath;
+            const draftReq = drafts[row.group.id]?.planRequest;
+            let yamlLocalPath = "";
+            if (typeof draftReq?.editsYAML === "string" && draftReq.editsYAML.trim()) {
+              try {
+                const editsModel = parseValues(draftReq.editsYAML).model as { localPath?: unknown } | undefined;
+                if (typeof editsModel?.localPath === "string" && editsModel.localPath.trim()) {
+                  yamlLocalPath = editsModel.localPath.trim();
+                }
+              } catch {
+                // ignore invalid YAML here; validation blocks before step 3
+              }
+            }
+            const rawPath = yamlLocalPath || draftReq?.localPath;
             const memberLocalPath = (typeof rawPath === "string" && rawPath.trim()) ? rawPath.trim() : fields.localPath.trim();
             const normalizedMemberPath = normalizeModelPath(memberLocalPath);
             if (prefillModelLabelKey && (!prefillPath || !normalizedMemberPath || normalizedMemberPath === prefillPath)) {
@@ -1191,11 +1250,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
               continue;
             }
             const compatibleNodes = clusterNodes.length
-              ? new Set(
-                  clusterNodes
-                    .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === row.group.product)
-                    .map((node) => node.Name!),
-                )
+              ? new Set(clusterNodes.filter((node) => nodeMatchesGpuGroup(node, row.group)).map((node) => node.Name))
               : undefined;
             const memberSelection = drafts[row.group.id]?.selection
               ? { ...drafts[row.group.id].selection, groupId: row.group.id }
@@ -1206,6 +1261,16 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
             });
             if (autoLabel && eligibleNodesSatisfyCapacity(autoLabel.nodes, clusterNodes, row.group, row.recipe, memberSelection)) {
               memberModelLabels[row.group.id] = `${autoLabel.labelPrefix}/${autoLabel.modelKey}`;
+            } else if (modelStoreConfig?.available && modelStoreConfig.modelDirs.length > 0 && normalizedMemberPath) {
+              const derived = deriveModelLabelFromLocalPath(
+                normalizedMemberPath,
+                modelStoreConfig.modelDirs,
+                modelStoreConfig.labelPrefix,
+                { strictOrgName: true },
+              );
+              if (derived) {
+                memberModelLabels[row.group.id] = derived.fullLabel;
+              }
             }
           }
           const result = await previewCreation(selectedApi, data, {
@@ -1258,7 +1323,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       clearTimeout(timer);
       ++previewRequest.current;
     };
-  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, activePrefill?.localPath, activePrefill?.modelKey, activePrefill?.labelPrefix, downloadedModels, clusterNodes, previewReload, serviceNameError, drafts]);
+  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, activePrefill?.localPath, activePrefill?.modelKey, activePrefill?.labelPrefix, downloadedModels, modelStoreConfig, clusterNodes, previewReload, serviceNameError, drafts]);
 
   useEffect(() => {
     if (preview?.mode !== "append" || !targetModel || !selectedApi || !site) return;
@@ -1581,9 +1646,81 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     void executeRestart();
   }
 
+  const memberWeightAssessments = useMemo(() => {
+    if (!preview || !modelStoreConfig?.available || !modelStoreConfig.modelDirs.length) return [];
+    const results: { groupId: string; product: string; release: string; assessment: MemberWeightAvailability }[] = [];
+    for (const member of preview.members) {
+      const row = committedRows.find((item) => item.group.id === member.groupId);
+      if (!row) continue;
+      const finalPath = planWeightPath(member.plan) || member.planRequest.localPath || "";
+      if (!finalPath) continue;
+      const finalValues = planValues(member.plan);
+      const topology = derivePlanWeightTopology(finalValues, row.recipe);
+      if (topology.pods.some((pod) => pod.allowedHostnames !== undefined && pod.allowedHostnames.size === 0)) {
+        continue;
+      }
+      const targetGroup = member.planRequest.gpuResource
+        ? { product: row.group.product, resource: member.planRequest.gpuResource }
+        : row.group;
+      const draftPinnedNode = drafts[row.group.id]?.capabilities?.pinnedNode?.name;
+      const compatibleNodes = clusterNodes
+        .filter((node) => {
+          if (!nodeMatchesGpuGroup(node, targetGroup)) {
+            return false;
+          }
+          if (draftPinnedNode && node.Name !== draftPinnedNode) return false;
+          return topology.pods.some((pod) => matchesHostnameConstraint(node.Name!, pod));
+        })
+        .map((node) => ({ name: node.Name!, gpus: node.GPUs, freeGpus: node.gpusFree }));
+      if (!compatibleNodes.length) continue;
+      if (topology.pods.some((pod) => !compatibleNodes.some((node) => matchesHostnameConstraint(node.name, pod)))) {
+        continue;
+      }
+      const maxGpusPerNode = Math.max(...compatibleNodes.map((n) => n.gpus), 1);
+      const neededNodes = Math.max(
+        topology.minNodes,
+        Math.ceil(topology.minCards / maxGpusPerNode),
+      );
+      const canSatisfyNodes = (subset: readonly WeightCandidateNode[]) =>
+        canPlacePlanWeightTopology(topology, subset);
+      const assessment = assessMemberWeightAvailability({
+        localPath: finalPath,
+        modelDirs: modelStoreConfig.modelDirs,
+        labelPrefix: modelStoreConfig.labelPrefix,
+        files: allModelFiles,
+        compatibleNodes,
+        neededNodes,
+        minFreeGpusPerNode: topology.minCardsPerNode,
+        minTotalFreeGpus: topology.minCards,
+        canSatisfyNodes,
+      });
+      if (assessment) {
+        results.push({ groupId: row.group.id, product: row.group.product, release: member.release, assessment });
+      }
+    }
+    return results;
+  }, [preview, committedRows, drafts, modelStoreConfig, allModelFiles, clusterNodes]);
+
+  const pendingAutoDownloads = useMemo(
+    () =>
+      memberWeightAssessments.filter(
+        ({ assessment }) =>
+          (assessment.status === "missing" || assessment.status === "insufficient") &&
+          assessment.recommendedDownloadNodes.length > 0,
+      ),
+    [memberWeightAssessments],
+  );
+
+  const canAutoDownload = Boolean(
+    pendingAutoDownloads.length > 0 &&
+    modelStoreConfig?.downloaderEnabled &&
+    targetModel?.source?.hf &&
+    selectedApi?.triggerModelDownload,
+  );
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current || !canCreate || resolvingVersion) return;
+    if (inFlight.current || submitting.current || !canCreate || resolvingVersion) return;
     if (step === 0) {
       if (selected && rows.length && !rows.some(({range}) => range.error)) goTo(1);
       return;
@@ -1604,7 +1741,35 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       goTo(2);
       return;
     }
-    if (preview && !previewing) await run(startExecution(preview, actor));
+    if (preview && !previewing) {
+      submitting.current = true;
+      setWorking(true);
+      try {
+        if (autoDownload && canAutoDownload && targetModel.source?.hf && selectedApi.triggerModelDownload) {
+          setDownloadNotice("");
+          const results = await Promise.allSettled(
+            pendingAutoDownloads.map(({ assessment }) =>
+              selectedApi.triggerModelDownload!({
+                source: downloadSource,
+                repo: targetModel.source!.hf,
+                nodes: assessment.recommendedDownloadNodes,
+                targetDir: assessment.rootDir,
+                targetSubdir: assessment.relPath,
+              }),
+            ),
+          );
+          if (!mounted.current) return;
+          const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+          if (failed.length > 0) {
+            setDownloadNotice(`自动触发模型下载失败（${errorMessage(failed[0].reason)}），服务将继续创建；可稍后在「模型文件」手动下载或上传权重。`);
+          }
+        }
+        await run(startExecution(preview, actor));
+      } finally {
+        submitting.current = false;
+        if (mounted.current && !inFlight.current) setWorking(false);
+      }
+    }
   }
 
   const catalogMessage = catalogError && catalogError.catalog === catalog ? catalogError.message : "";
@@ -1650,6 +1815,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         : saved.error ? <div className="fleet-wizard-body"><ErrorNotice>{saved.error}</ErrorNotice></div>
         : execution ? <div className="fleet-wizard-body">
           {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:pb-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
+          {downloadNotice && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:pb-4"><Alert variant="warning"><AlertDescription>{downloadNotice}</AlertDescription></Alert></div>}
           <ExecutionProgress execution={execution} running={working && !cleaning} cleaning={cleaning} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onCompleteNow={() => { if (completedId.current !== execution.id) { completedId.current = execution.id; onComplete(execution.preview.targetId, { name: execution.request.name, namespace: execution.preview.fleetNamespace }); } }} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} onAbortAndCleanup={execution.mode !== "append" && execution.request.managedNamespaceUID && executionApi?.cleanupFailedCreation ? () => void abortAndCleanup() : undefined} />
         </div>
         : reading ? <div className="fleet-wizard-body" data-fill="true"><Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" /></div>
@@ -1695,6 +1861,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                 </div>}
                 {step === 1 && data && targetModel && selectedApi && <MemberParameters api={selectedApi} model={targetModel} rows={rows} groups={groups} drafts={drafts} focused={focusedGroup} onFocus={setFocusedGroup} serviceModelName={fields.modelName} prefill={activePrefill} prefillRevision={prefillRevision}
                   downloadedModels={downloadedModels}
+                  modelStoreConfig={modelStoreConfig}
                   clusterNodes={clusterNodes}
                   onDraft={(groupId, draft) => { setDrafts((current) => ({ ...current, [groupId]: draft })); setTouched(true); }}
                   onValidity={(groupId, valid) => setDraftValidity((current) => current[groupId] === valid ? current : { ...current, [groupId]: valid })}
@@ -1712,6 +1879,80 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                     preview={preview} previewReady={!!preview} previewLoading={previewing} previewError={previewError} serviceNameError={serviceNameError}
                     onEditModel={() => goTo(0)} onEditParameters={() => goTo(1)} appendName={appendName} appendHardware={appendHardware} onChooseName={(name) => setField("modelName", name)}
                     newServiceName={newServiceName}>
+                    {memberWeightAssessments.some(({ assessment }) => assessment.status !== "ready") && (
+                      <Alert variant="warning">
+                        <AlertDescription className="fleet:space-y-2.5 fleet:text-xs">
+                          <div className="fleet:space-y-1">
+                            <p className="fleet:font-medium fleet:text-foreground">模型权重尚未在目标 GPU 节点全部就绪（不阻塞创建）</p>
+                            {memberWeightAssessments
+                              .filter(({ assessment }) => assessment.status !== "ready")
+                              .map(({ groupId, product, assessment }) => (
+                                <p key={groupId} className="fleet:text-muted-foreground">
+                                  <strong>{product}</strong>：挂载路径 <code className="fleet:font-mono">{assessment.localPath}</code>
+                                  {assessment.status === "downloading"
+                                    ? ` 正在节点 ${assessment.downloadingNodes.join("、")} 下载，可直接创建服务，下载完成后将自动调度启动。`
+                                    : assessment.readyNodes.length > 0
+                                      ? ` 当前仅在 ${assessment.readyNodes.join("、")} 就绪，但已有权重节点的空闲卡数或节点数不足以容纳本次部署；建议下载或上传至 ${assessment.recommendedDownloadNodes.join("、") || "其他可用节点"}。`
+                                      : ` 在目标 GPU 节点尚未就绪${assessment.incompleteNodes.length ? `（${assessment.incompleteNodes.join("、")} 校验未完成）` : ""}；目标节点：${assessment.recommendedDownloadNodes.join("、") || "待分配"}。`}
+                                </p>
+                              ))}
+                            <p className="fleet:text-muted-foreground">
+                              Pod 已附带权重就绪调度标签，权重未就绪前会停留在 Pending 等待，就绪后自动调度启动（不会发生 FailedMount）。
+                            </p>
+                          </div>
+                          {canAutoDownload ? (
+                            <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2.5 fleet:border-t fleet:border-border/60 fleet:pt-2">
+                              <label className="fleet:inline-flex fleet:cursor-pointer fleet:items-center fleet:gap-1.5 fleet:font-medium fleet:text-foreground">
+                                <input
+                                  type="checkbox"
+                                  aria-label="创建时自动下载缺失的模型权重"
+                                  checked={autoDownload}
+                                  onChange={(event) => setAutoDownload(event.target.checked)}
+                                />
+                                <span>创建时自动下载模型到目标节点</span>
+                              </label>
+                              {autoDownload && (
+                                <div className="fleet:inline-flex fleet:items-center fleet:gap-1.5" role="group" aria-label="模型下载源">
+                                  <span className="fleet:text-muted-foreground">下载源：</span>
+                                  {MODEL_DOWNLOAD_SOURCE_OPTIONS.map((option) => (
+                                    <Button
+                                      key={option.value}
+                                      type="button"
+                                      size="sm"
+                                      variant={downloadSource === option.value ? "default" : "outline"}
+                                      aria-pressed={downloadSource === option.value}
+                                      className="fleet:h-6 fleet:px-2 fleet:text-xs"
+                                      onClick={() => setDownloadSource(option.value)}
+                                    >
+                                      {option.shortLabel}
+                                    </Button>
+                                  ))}
+                                </div>
+                              )}
+                              <a href="/inferences/site-profile" className="fleet:text-primary fleet:underline fleet:underline-offset-2">
+                                在站点配置修改默认源
+                              </a>
+                              <a href="/model-files" className="fleet:text-primary fleet:underline fleet:underline-offset-2">
+                                前往模型文件
+                              </a>
+                            </div>
+                          ) : pendingAutoDownloads.length > 0 ? (
+                            <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2 fleet:border-t fleet:border-border/60 fleet:pt-2 fleet:text-muted-foreground">
+                              <span>请将权重上传或下载至上述节点的目标目录，校验完成后服务会自动调度启动。</span>
+                              <a href="/model-files" className="fleet:text-primary fleet:underline fleet:underline-offset-2">
+                                前往模型文件下载 / 登记
+                              </a>
+                            </div>
+                          ) : null}
+                          {!autoDownload && canAutoDownload && (
+                            <p className="fleet:text-muted-foreground">
+                              已关闭自动下载：请自行通过「模型文件」下载或将权重上传到上述节点的目标目录，校验完成后服务会自动调度启动。
+                            </p>
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    {downloadNotice && <Alert variant="warning"><AlertDescription>{downloadNotice}</AlertDescription></Alert>}
                     {serviceNameError ? <SectionCard title="推理服务清单预览"><p className="fleet:text-sm fleet:text-muted-foreground">请先修正服务名称后自动生成预览</p></SectionCard> : <DeploymentPreview preview={preview} rows={committedRows} model={targetModel} loading={previewing} error={previewError}
                       changedCounts={Object.fromEntries(Object.entries(drafts).map(([id, draft]) => [id, draft.changedCount ?? 0]))} onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} />}
                   </DeploymentReview>

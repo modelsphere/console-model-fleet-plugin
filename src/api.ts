@@ -361,6 +361,22 @@ export interface DownloadedModelFile {
   matchedRecipe?: { catalog?: string; model?: string };
 }
 
+export interface ModelStoreConfig {
+  available: boolean;
+  modelDirs: string[];
+  labelPrefix: string;
+  downloaderEnabled: boolean;
+  defaultCatalogScheme?: string;
+}
+
+export interface TriggerModelDownloadInput {
+  source: "modelscope" | "huggingface";
+  repo: string;
+  nodes: string[];
+  targetDir: string;
+  targetSubdir: string;
+}
+
 export interface FailedCreationCleanupResult {
   namespace: string;
   namespaceStatus: "removed" | "terminating" | "not-found" | "retained" | "blocked";
@@ -399,7 +415,10 @@ export interface FleetApi {
   releasePlan(member: ReleaseReference, signal?: AbortSignal): Promise<SwissPlan | null>;
   releaseObjects(member: ReleaseReference, signal?: AbortSignal): Promise<SwissObject[]>;
   listNodes?(signal?: AbortSignal): Promise<SwissNode[]>;
+  getModelStoreConfig?(signal?: AbortSignal): Promise<ModelStoreConfig>;
+  listModelFiles?(signal?: AbortSignal): Promise<DownloadedModelFile[]>;
   listDownloadedModels?(signal?: AbortSignal): Promise<DownloadedModelFile[]>;
+  triggerModelDownload?(input: TriggerModelDownloadInput, signal?: AbortSignal): Promise<void>;
   releaseRuns(member: ReleaseReference): Promise<SwissRuns>;
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
@@ -542,6 +561,7 @@ const fleetTargets = `${fleetOAPIPrefix}/fleet-targets`;
 const legacyFleetPrefix = "/api/inference-fleets";
 const legacySwissPrefix = "/api/deploy";
 const consoleSwissPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1";
+const localModelStorePrefix = "/oapis/model-store.modelsphere.dev/v1alpha1/api/v1";
 const legacyTarget: FleetTarget = { id: "", label: "当前集群", swissPrefix: legacySwissPrefix, canDeploy: true, canShutdown: true };
 const fleetPath = (ns: string, name: string) =>
   `${fleetOAPIPrefix}/namespaces/${encodeURIComponent(ns)}/model-fleets/${encodeURIComponent(name)}`;
@@ -973,6 +993,10 @@ export function createConsoleApi(transport: Transport): FleetApi {
 export function createApi(transport: Transport, target: FleetTarget = legacyTarget): FleetApi {
   const { id, swissPrefix: deployPrefix, canDeploy } = target;
   const targetId = id || undefined;
+  // model-store is only exposed for the local Console cluster without a per-target
+  // proxy; fail closed on multi-target proxied scopes so remote node names never
+  // hit the local downloader or inherit local model-store labels.
+  const modelStorePrefix = !targetId || isSingleSwissPrefix(deployPrefix) ? localModelStorePrefix : undefined;
   const scopedFleetPath = (path: string) => `${path}${query({ target: targetId })}`;
   const releasePath = ({ namespace, release }: ReleaseReference) => `${deployPrefix}/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(release)}`;
   const modelPath = (model: string) => `${deployPrefix}/catalog/${encodeURIComponent(model)}`;
@@ -1452,11 +1476,94 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       if (result.metadata.name !== name || result.metadata.namespace !== namespace) throw new ApiError("Console 返回的 Fleet 与添加请求不一致。", 200);
       return result;
     },
-    async listDownloadedModels(signal) {
+    async getModelStoreConfig(signal) {
+      const fallback: ModelStoreConfig = {
+        available: false,
+        modelDirs: [],
+        labelPrefix: "model.modelsphere.dev",
+        downloaderEnabled: false,
+      };
+      if (!modelStorePrefix) return fallback;
+      try {
+        const res = await transport(`${modelStorePrefix}/config`, { signal });
+        if (!res.ok) return fallback;
+        const cfg = await res.json() as {
+          modelDirs?: unknown;
+          labelPrefix?: unknown;
+          downloaderEnabled?: unknown;
+          defaultCatalogScheme?: unknown;
+        };
+        const modelDirs = Array.isArray(cfg?.modelDirs)
+          ? cfg.modelDirs.filter((d): d is string => typeof d === "string" && d.trim().length > 0).map((d) => d.trim())
+          : [];
+        const labelPrefix = typeof cfg?.labelPrefix === "string" && cfg.labelPrefix.trim()
+          ? cfg.labelPrefix.trim().replace(/\/+$/, "")
+          : "model.modelsphere.dev";
+        return {
+          available: true,
+          modelDirs,
+          labelPrefix,
+          downloaderEnabled: cfg?.downloaderEnabled !== false,
+          defaultCatalogScheme: typeof cfg?.defaultCatalogScheme === "string" ? cfg.defaultCatalogScheme : undefined,
+        };
+      } catch {
+        return fallback;
+      }
+    },
+    async listModelFiles(signal) {
+      if (!modelStorePrefix) return [];
       try {
         const [filesResponse, configResponse] = await Promise.all([
-          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files?state=ready", { signal }),
-          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal }).catch(() => null),
+          transport(`${modelStorePrefix}/model-files`, { signal }),
+          transport(`${modelStorePrefix}/config`, { signal }).catch(() => null),
+        ]);
+        if (!filesResponse.ok) return [];
+        let labelPrefix = "model.modelsphere.dev";
+        if (configResponse?.ok) {
+          try {
+            const cfg = await configResponse.json() as { labelPrefix?: unknown };
+            if (typeof cfg?.labelPrefix === "string" && cfg.labelPrefix.trim()) {
+              labelPrefix = cfg.labelPrefix.trim().replace(/\/+$/, "");
+            }
+          } catch {
+            // keep default labelPrefix
+          }
+        }
+        const payload = await filesResponse.json() as { items?: unknown[] };
+        if (!Array.isArray(payload?.items)) return [];
+        return payload.items.flatMap((entry): DownloadedModelFile[] => {
+          if (!entry || typeof entry !== "object") return [];
+          const item = entry as Record<string, unknown>;
+          const fullPath = typeof item.fullPath === "string" ? item.fullPath.trim() : "";
+          const state = typeof item.state === "string" ? item.state : "";
+          if (!fullPath) return [];
+          const matched = item.matchedRecipe && typeof item.matchedRecipe === "object"
+            ? item.matchedRecipe as { catalog?: string; model?: string }
+            : undefined;
+          const key = typeof item.key === "string" ? item.key.trim() : "";
+          return [{
+            key: key || fullPath,
+            name: typeof item.name === "string" ? item.name : "",
+            source: typeof item.source === "string" ? item.source : "",
+            node: typeof item.node === "string" ? item.node : "",
+            state: state || "ready",
+            fullPath,
+            sizeBytes: typeof item.sizeBytes === "number" ? item.sizeBytes : undefined,
+            eligible: typeof item.eligible === "boolean" ? item.eligible : state === "ready" || state === "",
+            labelPrefix,
+            matchedRecipe: matched,
+          }];
+        });
+      } catch {
+        return [];
+      }
+    },
+    async listDownloadedModels(signal) {
+      if (!modelStorePrefix) return [];
+      try {
+        const [filesResponse, configResponse] = await Promise.all([
+          transport(`${modelStorePrefix}/model-files?state=ready`, { signal }),
+          transport(`${modelStorePrefix}/config`, { signal }).catch(() => null),
         ]);
         if (!filesResponse.ok) return [];
         let labelPrefix = "model.modelsphere.dev";
@@ -1497,6 +1604,34 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         });
       } catch {
         return [];
+      }
+    },
+    async triggerModelDownload(input, signal) {
+      if (!modelStorePrefix) {
+        throw new ApiError("当前目标集群未配置独立的 model-store，暂不支持自动下载模型权重。", 400);
+      }
+      const response = await transport(`${modelStorePrefix}/model-files`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: input.source,
+          repo: input.repo,
+          nodes: input.nodes,
+          targetDir: input.targetDir,
+          targetSubdir: input.targetSubdir,
+        }),
+        signal,
+      });
+      if (!response.ok) {
+        let message = `触发模型下载失败 (${response.status})`;
+        try {
+          const payload = await response.json() as { error?: unknown; message?: unknown };
+          const text = typeof payload?.error === "string" ? payload.error : typeof payload?.message === "string" ? payload.message : "";
+          if (text) message = text;
+        } catch {
+          // keep fallback message
+        }
+        throw new ApiError(message, response.status);
       }
     },
     async getFleetDeletion({ name, namespace, uid }, signal) {
