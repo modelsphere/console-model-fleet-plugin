@@ -997,6 +997,53 @@ it("guards duplicate submit while auto-download is pending and honors pinned-nod
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
 }, 15_000);
 
+it("matches GPUResource as well as GPUProduct when selecting download nodes", async () => {
+  localStorage.clear();
+  const downloadRequests: Record<string, unknown>[] = [];
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.endsWith("/nodes")) {
+      const response = await base(path, init);
+      const payload = await response.json();
+      payload.nodes = [
+        { GPUProduct: "H800", GPUResource: "nvidia.com/gpu", GPUs: 8, gpusFree: 4, Ready: true, Schedulable: true },
+        { GPUProduct: "H800", GPUResource: "nvidia.com/gpu.shared", GPUs: 8, gpusFree: 8, Ready: true, Schedulable: true },
+        ...payload.nodes.filter((node: { GPUProduct: string }) => node.GPUProduct !== "H800"),
+      ];
+      return Response.json(payload);
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({
+        modelDirs: ["/mnt/disk0/models"],
+        labelPrefix: "model.modelsphere.dev",
+        downloaderEnabled: true,
+      });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      if (init?.method === "POST") {
+        downloadRequests.push(JSON.parse(String(init.body)));
+        return Response.json({ key: "Qwen-Qwen3-8B-res", status: "queued" }, { status: 201 });
+      }
+      return Response.json({ items: [] });
+    }
+    return base(path, init);
+  });
+
+  await mount(test, {
+    catalog: "models",
+    model: "qwen3-8b",
+    variant: "sglang-tp2-h800",
+    localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+  });
+  await configure();
+  await review();
+
+  await click("创建模型服务");
+  await ready(() => expect(test.completed).toHaveBeenCalledOnce());
+  expect(downloadRequests).toHaveLength(1);
+  // gpu-h800-1 has more free GPUs (8 vs 4) but exposes nvidia.com/gpu.shared instead of nvidia.com/gpu.
+  expect(downloadRequests[0].nodes).toEqual(["gpu-h800-0"]);
+}, 15_000);
+
 it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {
   const originalConfirm = window.confirm;
   const nativeConfirm = vi.fn(() => {

@@ -412,6 +412,20 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   </>;
 }
 
+function nodeMatchesGpuGroup(
+  node: SwissNode,
+  group: Pick<GpuGroup, "product" | "resource">,
+): node is SwissNode & { Name: string } {
+  return Boolean(
+    node.Name &&
+    node.Ready &&
+    node.Schedulable &&
+    node.GPUs > 0 &&
+    node.GPUProduct === group.product &&
+    (!group.resource || (node.GPUResource ?? "") === group.resource),
+  );
+}
+
 function eligibleNodesSatisfyCapacity(
   resolvedNodes: readonly string[],
   clusterNodes: readonly SwissNode[],
@@ -422,13 +436,7 @@ function eligibleNodesSatisfyCapacity(
   if (!clusterNodes.length) return true;
   const eligibleSet = new Set(resolvedNodes);
   const matchingNodes = clusterNodes.filter(
-    (node) =>
-      node.Name &&
-      node.Ready &&
-      node.Schedulable &&
-      node.GPUs > 0 &&
-      node.GPUProduct === group.product &&
-      eligibleSet.has(node.Name),
+    (node) => nodeMatchesGpuGroup(node, group) && eligibleSet.has(node.Name),
   );
   if (!matchingNodes.length) return false;
   const cardsByNode = matchingNodes.map((node) => node.GPUs);
@@ -455,18 +463,14 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
   const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
   const visibleDownloads = showAllDownloads || !matchingDownloads.length ? groupedDownloads : matchingDownloads;
-  const compatibleNodeNamesFor = (groupProduct: string) =>
+  const compatibleNodeNamesFor = (group: Pick<GpuGroup, "product" | "resource">) =>
     clusterNodes.length
-      ? new Set(
-          clusterNodes
-            .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === groupProduct)
-            .map((node) => node.Name!),
-        )
+      ? new Set(clusterNodes.filter((node) => nodeMatchesGpuGroup(node, group)).map((node) => node.Name))
       : undefined;
   const renderLocalPathHelper = (row: SelectionRow) => {
     if (!groupedDownloads.length) return undefined;
     const groupProduct = row.group.product;
-    const compatibleNodeNames = compatibleNodeNamesFor(groupProduct);
+    const compatibleNodeNames = compatibleNodeNamesFor(row.group);
     const currentSelection = drafts[row.group.id]?.selection
       ? { ...drafts[row.group.id].selection, groupId: row.group.id }
       : row.selection;
@@ -595,13 +599,9 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
   const compatibleNodeNames = useMemo(
     () =>
       clusterNodes.length
-        ? new Set(
-            clusterNodes
-              .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === active.group.product)
-              .map((node) => node.Name!),
-          )
+        ? new Set(clusterNodes.filter((node) => nodeMatchesGpuGroup(node, active.group)).map((node) => node.Name))
         : undefined,
-    [clusterNodes, active.group.product],
+    [clusterNodes, active.group],
   );
   const selRecipeId = draft?.selection.recipeId ?? active.selection.recipeId;
   const selRecipeVersion = draft?.selection.recipeVersion ?? active.selection.recipeVersion;
@@ -1250,11 +1250,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
               continue;
             }
             const compatibleNodes = clusterNodes.length
-              ? new Set(
-                  clusterNodes
-                    .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === row.group.product)
-                    .map((node) => node.Name!),
-                )
+              ? new Set(clusterNodes.filter((node) => nodeMatchesGpuGroup(node, row.group)).map((node) => node.Name))
               : undefined;
             const memberSelection = drafts[row.group.id]?.selection
               ? { ...drafts[row.group.id].selection, groupId: row.group.id }
@@ -1663,10 +1659,13 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       if (topology.pods.some((pod) => pod.allowedHostnames !== undefined && pod.allowedHostnames.size === 0)) {
         continue;
       }
+      const targetGroup = member.planRequest.gpuResource
+        ? { product: row.group.product, resource: member.planRequest.gpuResource }
+        : row.group;
       const draftPinnedNode = drafts[row.group.id]?.capabilities?.pinnedNode?.name;
       const compatibleNodes = clusterNodes
         .filter((node) => {
-          if (!node.Name || !node.Ready || !node.Schedulable || node.GPUs <= 0 || node.GPUProduct !== row.group.product) {
+          if (!nodeMatchesGpuGroup(node, targetGroup)) {
             return false;
           }
           if (draftPinnedNode && node.Name !== draftPinnedNode) return false;
