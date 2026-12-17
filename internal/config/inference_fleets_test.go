@@ -82,7 +82,7 @@ func TestFleetTargetsRequireExplicitDistinctBindings(t *testing.T) {
 	}
 }
 
-func renderFleetChart(t *testing.T, values string) []map[string]any {
+func renderFleetChart(t *testing.T, values string, extraArgs ...string) []map[string]any {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
 	}
@@ -91,14 +91,16 @@ func renderFleetChart(t *testing.T, values string) []map[string]any {
 	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(
-		"helm", "template", "console", dir,
+	args := []string{
+		"template", "console", dir,
 		"--namespace", "modelsphere",
 		"--api-versions", "modelsphere.dev/v1alpha1/Plugin",
 		"--api-versions", "iam.theriseunion.io/v1alpha1/ReverseProxy",
 		"--api-versions", "iam.theriseunion.io/v1alpha1/IAMRole",
 		"--values", valuesFile,
-	).CombinedOutput()
+	}
+	args = append(args, extraArgs...)
+	out, err := exec.Command("helm", args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
@@ -301,32 +303,169 @@ func TestFleetChartLeastPrivilegeDefaultsAndOptInCleanup(t *testing.T) {
 	}
 }
 
-func TestFleetChartDefaultRendersWithoutSecretsOrVAPOnOlderKube(t *testing.T) {
+func TestFleetChartConditionalValidatingAdmissionPolicies(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
 	}
-	objs := renderFleetChart(t, "{}")
-	for _, obj := range objs {
-		kind, _ := obj["kind"].(string)
-		if kind == "ValidatingAdmissionPolicy" || kind == "ValidatingAdmissionPolicyBinding" {
-			t.Fatalf("chart must not render %s", kind)
-		}
-		if kind == "Role" || kind == "ClusterRole" {
-			rules, _ := obj["rules"].([]any)
-			for _, raw := range rules {
-				rule := raw.(map[string]any)
-				for _, res := range rule["resources"].([]any) {
-					if res == "secrets" {
-						t.Fatalf("unexpected secrets RBAC rule in %s %v: %v", kind, obj["metadata"], rule)
+
+	assertNoSecrets := func(t *testing.T, objs []map[string]any) {
+		t.Helper()
+		for _, obj := range objs {
+			kind, _ := obj["kind"].(string)
+			if kind == "Role" || kind == "ClusterRole" {
+				rules, _ := obj["rules"].([]any)
+				for _, raw := range rules {
+					rule := raw.(map[string]any)
+					for _, res := range rule["resources"].([]any) {
+						if res == "secrets" {
+							t.Fatalf("unexpected secrets RBAC rule in %s %v: %v", kind, obj["metadata"], rule)
+						}
 					}
 				}
 			}
 		}
 	}
-	dir := filepath.Join("..", "..")
-	if out, err := exec.Command("helm", "template", "console", dir, "--namespace", "modelsphere", "--kube-version", "1.28.0").CombinedOutput(); err != nil {
-		t.Fatalf("expected Kubernetes 1.28 render to succeed: %v\n%s", err, out)
+
+	countVAP := func(objs []map[string]any) (policies int, bindings int) {
+		for _, obj := range objs {
+			switch obj["kind"] {
+			case "ValidatingAdmissionPolicy":
+				policies++
+			case "ValidatingAdmissionPolicyBinding":
+				bindings++
+			}
+		}
+		return policies, bindings
 	}
+
+	t.Run("default-auto-renders-vaps-on-kube-1.30+", func(t *testing.T) {
+		objs := renderFleetChart(t, "{}")
+		assertNoSecrets(t, objs)
+		wantPolicies := map[string]bool{
+			"console-fleetd-access-modelsphere-rolebindings":        false,
+			"console-fleetd-access-modelsphere-clusterroles":        false,
+			"console-fleetd-access-modelsphere-clusterrolebindings": false,
+			"console-fleetd-access-modelsphere-namespaces":          false,
+		}
+		wantBindings := map[string]bool{
+			"console-fleetd-access-modelsphere-rolebindings":        false,
+			"console-fleetd-access-modelsphere-clusterroles":        false,
+			"console-fleetd-access-modelsphere-clusterrolebindings": false,
+			"console-fleetd-access-modelsphere-namespaces":          false,
+		}
+		const wantAccessUser = `"system:serviceaccount:modelsphere:console-fleetd-access"`
+		for _, obj := range objs {
+			meta, _ := obj["metadata"].(map[string]any)
+			name, _ := meta["name"].(string)
+			switch obj["kind"] {
+			case "ValidatingAdmissionPolicy":
+				if _, ok := wantPolicies[name]; !ok {
+					t.Fatalf("unexpected ValidatingAdmissionPolicy %q", name)
+				}
+				wantPolicies[name] = true
+				spec := obj["spec"].(map[string]any)
+				if spec["failurePolicy"] != "Fail" {
+					t.Fatalf("policy %s failurePolicy = %v, want Fail", name, spec["failurePolicy"])
+				}
+				conds := spec["matchConditions"].([]any)
+				if len(conds) != 1 || !strings.Contains(conds[0].(map[string]any)["expression"].(string), wantAccessUser) {
+					t.Fatalf("policy %s matchConditions = %v, want %s", name, conds, wantAccessUser)
+				}
+				vals := spec["validations"].([]any)
+				var joined strings.Builder
+				for _, v := range vals {
+					joined.WriteString(v.(map[string]any)["expression"].(string))
+				}
+				exprs := joined.String()
+				switch {
+				case strings.HasSuffix(name, "-rolebindings"):
+					for _, needle := range []string{"namespaceObject", "console-inference-fleets", `"modelsphere/console-fleetd"`, `"console-fleetd-fleet-members"`, `"console-fleetd-modelsphere-members"`} {
+						if !strings.Contains(exprs, needle) {
+							t.Fatalf("policy %s missing %s in expressions: %s", name, needle, exprs)
+						}
+					}
+				case strings.HasSuffix(name, "-clusterroles"):
+					for _, needle := range []string{`"console-fleetd-modelsphere-members-"`, `'namespaces'`, `['patch', 'delete']`} {
+						if !strings.Contains(exprs, needle) {
+							t.Fatalf("policy %s missing %s in expressions: %s", name, needle, exprs)
+						}
+					}
+				case strings.HasSuffix(name, "-clusterrolebindings"):
+					for _, needle := range []string{`"console-fleetd-modelsphere-members-"`, `"console-fleetd"`, `"modelsphere"`} {
+						if !strings.Contains(exprs, needle) {
+							t.Fatalf("policy %s missing %s in expressions: %s", name, needle, exprs)
+						}
+					}
+				case strings.HasSuffix(name, "-namespaces"):
+					for _, needle := range []string{"console-inference-fleets", `"modelsphere/console-fleetd"`, "fleet-namespace-claim"} {
+						if !strings.Contains(exprs, needle) {
+							t.Fatalf("policy %s missing %s in expressions: %s", name, needle, exprs)
+						}
+					}
+				}
+			case "ValidatingAdmissionPolicyBinding":
+				if _, ok := wantBindings[name]; !ok {
+					t.Fatalf("unexpected ValidatingAdmissionPolicyBinding %q", name)
+				}
+				wantBindings[name] = true
+			}
+		}
+		for name, found := range wantPolicies {
+			if !found {
+				t.Fatalf("missing ValidatingAdmissionPolicy %q", name)
+			}
+		}
+		for name, found := range wantBindings {
+			if !found {
+				t.Fatalf("missing ValidatingAdmissionPolicyBinding %q", name)
+			}
+		}
+	})
+
+	t.Run("default-auto-skips-vaps-on-kube-1.28", func(t *testing.T) {
+		objs := renderFleetChart(t, "{}", "--kube-version", "1.28.0")
+		assertNoSecrets(t, objs)
+		policies, bindings := countVAP(objs)
+		if policies != 0 || bindings != 0 {
+			t.Fatalf("expected 0 VAP resources on Kubernetes 1.28, got policies=%d bindings=%d", policies, bindings)
+		}
+	})
+
+	t.Run("explicit-opt-out-skips-vaps-on-kube-1.30+", func(t *testing.T) {
+		objs := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    validatingAdmissionPolicy: false\n", "--kube-version", "1.30.0", "--api-versions", "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")
+		assertNoSecrets(t, objs)
+		policies, bindings := countVAP(objs)
+		if policies != 0 || bindings != 0 {
+			t.Fatalf("expected 0 VAP resources when opted out, got policies=%d bindings=%d", policies, bindings)
+		}
+	})
+
+	t.Run("explicit-true-forces-vaps-even-on-1.28-render", func(t *testing.T) {
+		objs := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    validatingAdmissionPolicy: true\n", "--kube-version", "1.28.0")
+		policies, bindings := countVAP(objs)
+		if policies != 4 || bindings != 4 {
+			t.Fatalf("expected 4 VAPs and 4 bindings when forced true, got policies=%d bindings=%d", policies, bindings)
+		}
+	})
+
+	t.Run("autoAuthorizeMembers-false-skips-vaps", func(t *testing.T) {
+		objs := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    autoAuthorizeMembers: false\n    validatingAdmissionPolicy: true\n", "--kube-version", "1.30.0", "--api-versions", "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy")
+		policies, bindings := countVAP(objs)
+		if policies != 0 || bindings != 0 {
+			t.Fatalf("expected 0 VAP resources when autoAuthorizeMembers=false, got policies=%d bindings=%d", policies, bindings)
+		}
+	})
+
+	t.Run("rejects-invalid-validatingAdmissionPolicy-value", func(t *testing.T) {
+		dir := filepath.Join("..", "..")
+		out, err := exec.Command("helm", "template", "console", dir, "--namespace", "modelsphere", "--set", "inferenceFleets.rbac.validatingAdmissionPolicy=invalid").CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected invalid validatingAdmissionPolicy mode to fail render, got:\n%s", out)
+		}
+		if !strings.Contains(string(out), "validatingAdmissionPolicy must be auto, true, or false") {
+			t.Fatalf("unexpected error output:\n%s", out)
+		}
+	})
 }
 
 func TestFleetChartDefaultSwissBackendPrefix(t *testing.T) {

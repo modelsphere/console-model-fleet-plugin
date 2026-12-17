@@ -42,6 +42,12 @@ inferenceFleets:
     allowNamespaceCleanup: false
     # Authorize newly created member namespaces through a separate controller.
     autoAuthorizeMembers: true
+    # Guard member-access controller RBAC with Kubernetes ValidatingAdmissionPolicy:
+    # - "auto" (default): render when Kubernetes >= 1.30 exposes admissionregistration.k8s.io/v1
+    #   ValidatingAdmissionPolicy, and skip cleanly on older clusters.
+    # - true: always render ValidatingAdmissionPolicy resources.
+    # - false: opt out of rendering ValidatingAdmissionPolicy resources.
+    validatingAdmissionPolicy: auto
     # Optional grants for existing, unmanaged member namespaces.
     memberNamespaces: []
     # Explicit list grants mirrored into manual memberNamespaces Roles (omits core secrets).

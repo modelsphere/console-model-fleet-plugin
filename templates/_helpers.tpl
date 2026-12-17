@@ -6,6 +6,26 @@
 {{- if and .Values.inferenceFleets.rbac.create .Values.inferenceFleets.rbac.autoAuthorizeMembers .Values.inferenceFleets.rbac.allowCreate (or .Values.inferenceFleets.rbac.allowShutdown .Values.inferenceFleets.rbac.allowDelete) -}}true{{- end -}}
 {{- end -}}
 
+{{- define "fleetd.renderValidatingAdmissionPolicy" -}}
+{{- if eq (include "fleetd.autoMemberAccess" .) "true" -}}
+  {{- $raw := .Values.inferenceFleets.rbac.validatingAdmissionPolicy -}}
+  {{- $mode := "auto" -}}
+  {{- if and (not (kindIs "invalid" $raw)) (ne (printf "%v" $raw) "") -}}
+    {{- $mode = lower (printf "%v" $raw) -}}
+  {{- end -}}
+  {{- if eq $mode "false" -}}false
+  {{- else if eq $mode "true" -}}true
+  {{- else if eq $mode "auto" -}}
+    {{- if semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version -}}false
+    {{- else if lookup "v1" "Namespace" "" "kube-system" -}}
+      {{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" -}}true{{- else -}}false{{- end -}}
+    {{- else -}}true{{- end -}}
+  {{- else -}}
+    {{- fail (printf "inferenceFleets.rbac.validatingAdmissionPolicy must be auto, true, or false (got %q)" $mode) -}}
+  {{- end -}}
+{{- else -}}false{{- end -}}
+{{- end -}}
+
 {{- define "fleetd.accessController" -}}
 {{- printf "%s-access" (include "fleetd.fullname" . | trunc 56 | trimSuffix "-") -}}
 {{- end -}}
