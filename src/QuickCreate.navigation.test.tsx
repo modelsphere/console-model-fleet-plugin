@@ -475,11 +475,11 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   await click("配置 A100");
   await input("固定副本数", "2");
   await click("编辑 YAML");
-  const targetYaml = "replicaCount: 2\nenv:\n  - name: TARGET_ONLY\n    value: retained\n";
+  const targetYaml = field("自定义配置")!.value + "env:\n  - name: TARGET_ONLY\n    value: retained\n";
   await input("自定义配置", targetYaml);
   await click("配置 H800");
   await click("编辑 YAML");
-  const sourceYaml = "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
+  const sourceYaml = field("自定义配置")!.value + "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
   await input("自定义配置", sourceYaml);
   await click("编辑 YAML");
   await ready(() => expect(button("同步通用配置").disabled).toBe(false));
@@ -684,6 +684,38 @@ it("uses ConfirmDialog instead of window.confirm when leaving after edits and hi
   }
 }, 15_000);
 
+it("shows the initial form values in custom YAML without copying chart defaults or persisting form fields as edits", async () => {
+  const test = harness();
+  await mount(test);
+  await configure();
+  expect(field("固定副本数")?.value).toBe("1");
+  await click("编辑 YAML");
+  const initial = field("自定义配置")!.value;
+  expect(parseValues(initial)).toMatchObject({
+    replicaCount: 1,
+    scaler: { enabled: false },
+    serviceMonitor: { enabled: false },
+    modelRoute: { enabled: true },
+    model: { localPath: "/models/qwen3-8b" },
+  });
+  expect(initial).not.toContain("imagePullSecrets");
+  expect(initial).not.toContain("draft-member");
+  await input("自定义配置", initial.replace("replicaCount: 1", "replicaCount: 2") + "extraFlag: true\n");
+  await click("编辑 YAML");
+  expect(field("固定副本数")?.value).toBe("2");
+  await input("固定副本数", "1");
+  await click("编辑 YAML");
+  expect(parseValues(field("自定义配置")!.value)).toEqual({ ...parseValues(initial), extraFlag: true });
+  await review();
+  const request = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(request?.overrides).toMatchObject({ replicaCount: 1, scaler: { enabled: false } });
+  const edits = parseValues(String(request?.editsYAML));
+  expect(edits.extraFlag).toBe(true);
+  expect(edits).not.toHaveProperty("replicaCount");
+  expect(edits).not.toHaveProperty("scaler");
+  expect(edits).not.toHaveProperty("serviceMonitor");
+});
+
 it("loads chart defaults on step two and round-trips form values without persisting them as manual overrides", async () => {
   const endpoint = "/api/deploy/v2/compose?dryRun=true&dumpHelmValues=true";
   const test = harness(false, base => async (path, init) => path === endpoint
@@ -751,6 +783,8 @@ it("keeps the form usable when Helm defaults fail and restores the baseline when
   await click("编辑 YAML");
   expect(field("固定副本数")?.value).toBe("1");
   expect(scalingSwitch().getAttribute("aria-checked")).toBe("false");
+  await click("编辑 YAML");
+  expect(parseValues(field("自定义配置")!.value)).toMatchObject({ replicaCount: 1, scaler: { enabled: false } });
 });
 
 it("keeps replica changes visible in custom YAML after returning to step two", async () => {

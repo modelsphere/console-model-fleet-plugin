@@ -21,10 +21,10 @@ export function explicitChanges(base: Values, values: Values): Values {
   }));
 }
 
-export function customYaml(base: Values, current: Values, edits: string, parsed?: Values) {
-  if (!parsed) return edits;
-  const changes = explicitChanges(base, current);
-  return Object.keys(changes).length ? valuesYaml(mergeValues(changes, parsed)) : edits;
+// Show the full form layer even before the first edit. Keep the raw text
+// while YAML is invalid so the operator can finish typing or fix it.
+export function customYaml(current: Values, edits: string, parsed?: Values) {
+  return parsed ? valuesYaml(mergeValues(current, parsed)) : edits;
 }
 
 // Use the same inverse as the deployment form. Compare two projections so

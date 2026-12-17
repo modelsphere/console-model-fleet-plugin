@@ -726,7 +726,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   };
   const baseline = useMemo(() => defaultsRequest && seed ? project(seed, initialRecovery) : {}, [defaultsRequest]);
   const current = useMemo(() => defaultsRequest ? project(form, recovery) : {}, [defaultsRequest, form, recovery]);
-  const draftText = () => yamlBuffer ?? customYaml(baseline, current, form.edits, parsed.values);
+  const draftText = () => yamlBuffer ?? customYaml(current, form.edits, parsed.values);
   const editDraft = (text: string) => {
     if (!variant || !defaultsRequest) return;
     invalidate();
