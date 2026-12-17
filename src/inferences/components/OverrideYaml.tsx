@@ -23,6 +23,7 @@ import { Lock, Pencil, TriangleAlert } from "lucide-react";
 import { deployApi, type HelmValues, type PlanRequest } from "@swiss/lib/api";
 import { useT } from "@inferences/i18n";
 import { KeySearch } from "./KeySearch";
+import { jumpInBlock } from "./yamlNavigation";
 import { YamlTextarea, type YamlTextareaHandle } from "./YamlTextarea";
 import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, valuesYaml, type KeyLine, type Values } from "../override-yaml";
 
@@ -389,15 +390,6 @@ function useSettled<T>(value: T, reset?: unknown, ms = 200): T {
 }
 
 type Tab = "defaults" | "overrides" | "edit" | "final";
-
-// Scrolls a CodeBlock to a 0-based line, a third of the way down, and flashes it.
-function jumpInBlock(box: HTMLElement | null, line: number) {
-  const pre = box?.querySelector("pre");
-  const row = pre?.children[line] as HTMLElement | undefined;
-  if (!pre || !row) return;
-  pre.scrollTop += row.getBoundingClientRect().top - pre.getBoundingClientRect().top - pre.clientHeight / 3;
-  row.animate([{ backgroundColor: "color-mix(in oklab, var(--primary) 25%, transparent)" }, { backgroundColor: "transparent" }], { duration: 1600, easing: "ease-out" });
-}
 
 interface Size {
   w: number;

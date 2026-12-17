@@ -928,7 +928,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       </nav>}
         {props.inline && <div className="flex shrink-0 items-center gap-2">{!yamlMode && props.toolbarActions}{yamlMode && <Button type="button" size="sm" variant="ghost" onClick={() => setMaximized(!maximized)}>{maximized ? "还原" : "最大化"}</Button>}<Button type="button" size="sm" variant={yamlMode ? "secondary" : "ghost"} onClick={() => { if (yamlMode) setMaximized(false); setYamlBuffer(undefined); setYamlMode(!yamlMode); }} aria-pressed={yamlMode}>{t("deploy.overrides.editYaml")}</Button></div>}
       </div>
-      <div className={props.inline ? "min-h-0 flex-1 overflow-y-auto px-5 pb-4" : "min-h-0 flex-1 overflow-y-auto"}>
+      <div className={props.inline ? `min-h-0 flex-1 overflow-y-auto px-5 pb-4${yamlMode ? " ms-wizard-yaml-body" : ""}` : "min-h-0 flex-1 overflow-y-auto"}>
         {(error || (props.inline && props.draft?.error)) && (
           <Alert
             variant="destructive"

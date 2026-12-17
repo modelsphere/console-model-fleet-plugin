@@ -91,7 +91,7 @@ describe("override YAML", () => {
 
 describe("keyLines", () => {
   it("finds every key's line, list items by index", () => {
-    expect(keyLines("# top\nimage:\n  tag: v1\nlist:\n  - name: a\n  - name: b\n")).toEqual([
+    expect(keyLines("# top\nimage:\n  tag: v1\nlist:\n  - name: a\n  - name: b\n")).toMatchObject([
       { path: "image", line: 1 }, { path: "image.tag", line: 2 }, { path: "list", line: 3 },
       { path: "list[0].name", line: 4 }, { path: "list[1].name", line: 5 },
     ]);
@@ -99,6 +99,15 @@ describe("keyLines", () => {
 
   it("keeps the keys before a syntax error", () => {
     expect(keyLines("a: 1\nb: [\n").map((k) => k.path)).toContain("a");
+  });
+
+  it("distinguishes literal keys, nested keys and inline fields in reordered named lists", () => {
+    const keys = keyLines("a.b: 1\na: {b: 2}\nenv: [{name: A, value: 1}, {name: B, value: 2}]");
+    expect(keys[0].id).not.toBe(keys[2].id);
+    expect(keys[2]).toMatchObject({ line: 1, column: 4 });
+    const value = keyLines("env:\n  - name: B\n    value: 3").at(-1)!;
+    expect(value.id).toBe(keys.at(-1)!.id);
+    expect(value.id).not.toBe(keys.find(k => k.path === "env[0].value")!.id);
   });
 });
 
@@ -113,7 +122,7 @@ describe("searchKeys", () => {
 
 describe("readYaml", () => {
   it("reads values and keys in one parse, and keeps the keys when the values fail", () => {
-    expect(readYaml("a:\n  b: 1\n")).toEqual({ values: { a: { b: 1 } }, keys: [{ path: "a", line: 0 }, { path: "a.b", line: 1 }] });
+    expect(readYaml("a:\n  b: 1\n")).toMatchObject({ values: { a: { b: 1 } }, keys: [{ path: "a", line: 0 }, { path: "a.b", line: 1 }] });
     const dup = readYaml("a: 1\na: 2\n");
     expect(dup.values).toBeUndefined();
     expect(dup.error).toBeTruthy();

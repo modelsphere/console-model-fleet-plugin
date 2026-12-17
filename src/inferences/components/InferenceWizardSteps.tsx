@@ -66,6 +66,7 @@ import { computedYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml 
 import { RecoveryFields } from "./RecoveryFields";
 import type { RecoverySettings } from "../recovery";
 import { KeySearch } from "./KeySearch";
+import { jumpInBlock, yamlClickPosition } from "./yamlNavigation";
 import { YamlTextarea, type YamlTextareaHandle } from "./YamlTextarea";
 import type { HelmValuesSource } from "./OverrideYaml";
 
@@ -1484,6 +1485,8 @@ export function WizardYamlWorkspace({
 }) {
   const t = useT();
   const editorRef = useRef<YamlTextareaHandle>(null);
+  const defaultsRef = useRef<HTMLElement>(null);
+  const finalRef = useRef<HTMLElement>(null);
   const parsed = useMemo(() => readYaml(draft), [draft]);
 
   const defaultText = source?.data?.defaults ?? "";
@@ -1498,13 +1501,32 @@ export function WizardYamlWorkspace({
     }
   }, [source?.data, source?.resolveCustom, parsed]);
 
-  const keys = useMemo(() => (parsed.keys.length ? parsed.keys : keyLines(defaultText)), [parsed.keys, defaultText]);
+  const defaultKeys = useMemo(() => keyLines(defaultText), [defaultText]);
+  function locate(sourcePane: "defaults" | "custom" | "final", target: EventTarget) {
+    const position = yamlClickPosition(target);
+    if (!position) return;
+    // The merged preview changes on each keystroke. Index it only on demand.
+    const panes = { defaults: defaultKeys, custom: parsed.keys, final: keyLines(finalPreview.text) };
+    const onLine = panes[sourcePane].filter(key => key.line === position.line);
+    const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
+    if (!field) return;
+    for (const pane of ["defaults", "custom", "final"] as const) {
+      if (pane === sourcePane) continue;
+      const match = panes[pane].findLast(key => key.id === field.id);
+      if (!match) continue;
+      if (pane === "custom") editorRef.current?.jumpTo(match.line, false);
+      else jumpInBlock(pane === "defaults" ? defaultsRef.current : finalRef.current, match.line);
+    }
+  }
 
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="ms-wizard-yaml-workspace flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h3 className="text-sm font-semibold">{t("wizard.yaml.title")}</h3>
+            <span className="text-xs text-muted-foreground">{t("wizard.yaml.locate")}</span>
+          </div>
           <p className="text-xs text-muted-foreground">{t("deploy.overrides.arrayHint")}</p>
         </div>
         <div className="flex items-center gap-2">
@@ -1513,7 +1535,10 @@ export function WizardYamlWorkspace({
         </div>
       </div>
 
-      <KeySearch keys={keys} onJump={(line) => editorRef.current?.jumpTo(line)} />
+      <KeySearch
+        keys={parsed.keys.length ? parsed.keys : defaultKeys}
+        onJump={line => parsed.keys.length ? editorRef.current?.jumpTo(line) : jumpInBlock(defaultsRef.current, line)}
+      />
 
       {(parsed.error || source?.error) && (
         <Alert variant="destructive">
@@ -1526,7 +1551,7 @@ export function WizardYamlWorkspace({
       )}
 
       <div className="ms-wizard-yaml-grid">
-        <section className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")}>
+        <section ref={defaultsRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.defaults")} onDoubleClick={e => locate("defaults", e.target)}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.defaults")}</span>
             <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>
@@ -1542,7 +1567,7 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")}>
+        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")} onDoubleClick={e => locate("custom", e.target)}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
             <div className="flex items-center gap-2">
@@ -1562,7 +1587,7 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")}>
+        <section ref={finalRef} className="ms-wizard-yaml-pane" aria-label={t("wizard.yaml.final")} onDoubleClick={e => locate("final", e.target)}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.final")}</span>
             <Badge variant="outline">{t("deploy.overrides.readOnly")}</Badge>

@@ -1,11 +1,12 @@
 import { memo, useImperativeHandle, useRef } from "react";
 import { cn, highlightLine } from "@modelsphere/ui";
+import { flashYamlLine } from "./yamlNavigation";
 
 const CODE = { fontSize: "var(--code-font-size)", lineHeight: "var(--code-line-height)" };
 
 export interface YamlTextareaHandle {
   // Selects a 0-based line and scrolls it a third of the way down.
-  jumpTo: (line: number) => void;
+  jumpTo: (line: number, select?: boolean) => void;
 }
 
 // A YAML textarea, highlighted as CodeBlock draws: the text is drawn under a
@@ -23,16 +24,20 @@ export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria
   const under = useRef<HTMLPreElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(ref, () => ({
-    jumpTo(line) {
+    jumpTo(line, select = true) {
       // The layer under the text has a row per line, so its offset is the line's.
       const ta = area.current;
       const row = under.current?.firstElementChild?.children[line] as HTMLElement | undefined;
       if (!ta || !row) return;
-      const lines = ta.value.split("\n");
-      const start = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0);
-      const text = lines[line] ?? "";
-      ta.focus({ preventScroll: true });
-      ta.setSelectionRange(start + text.length - text.trimStart().length, start + text.length);
+      if (select) {
+        const lines = ta.value.split("\n");
+        const start = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0);
+        const text = lines[line] ?? "";
+        ta.focus({ preventScroll: true });
+        ta.setSelectionRange(start + text.length - text.trimStart().length, start + text.length);
+      } else {
+        flashYamlLine(row);
+      }
       ta.scrollTop = Math.max(0, row.offsetTop - ta.clientHeight / 3);
     },
   }), []);

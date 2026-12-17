@@ -812,6 +812,51 @@ it("uses the same default-first arrays in the YAML preview and Swiss request, ke
   ] });
 });
 
+it("locates matching YAML fields from any pane without moving unrelated panes or changing the draft", async () => {
+  const defaults = [
+    "sidecar:", "  port: 10", "engine:", "  port: 20", "  onlyHere: true",
+    "env:", "  - name: A", "    value: one", "  - name: B", "    value: two",
+  ].join("\n");
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides: "" } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const text = "# note\nengine:\n  port: 30\nenv:\n  - name: B\n    value: changed\nextra: true\n";
+  await input("自定义配置", text);
+  const block = (name: string) => container.querySelector<HTMLPreElement>(`section[aria-label="${name}"] pre`)!;
+  const left = block("默认配置");
+  const right = block("最终配置");
+  const editor = field("自定义配置") as HTMLTextAreaElement;
+  const rows = block("自定义配置").firstElementChild!;
+  // Simulate the line layout that happy-dom does not calculate.
+  for (const pre of [left, right]) {
+    [...pre.children].forEach((row, i) => {
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, i * 20 - pre.scrollTop, 100, 20));
+    });
+  }
+  [...rows.children].forEach((row, i) => Object.defineProperty(row, "offsetTop", { value: i * 20 }));
+  const doubleClick = (element: Element) => element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  const scrolls = () => [left.scrollTop, editor.scrollTop, right.scrollTop];
+  editor.scrollTop = 7;
+  editor.setSelectionRange(text.indexOf("port"), text.indexOf("port") + 4);
+  doubleClick(editor);
+  expect(scrolls()).toEqual([60, 7, 60]); // engine.port, not sidecar.port
+  doubleClick(left.children[9].lastElementChild!); // env[name=B].value
+  expect(scrolls()).toEqual([60, 100, 180]);
+  expect(editor.selectionStart).toBe(text.indexOf("port"));
+  doubleClick(right.children[4].lastElementChild!); // onlyHere is absent from the draft
+  expect(scrolls()).toEqual([80, 100, 180]);
+  const extra = [...right.children].find(row => row.textContent?.includes("extra: true"));
+  doubleClick(extra!.lastElementChild!); // extra is absent from defaults
+  expect(scrolls()).toEqual([80, 120, 180]);
+  editor.setSelectionRange(2, 2);
+  doubleClick(editor); // comment
+  expect(scrolls()).toEqual([80, 120, 180]);
+  expect(editor.value).toBe(text);
+});
+
 it("waits for missing array defaults, then revalidates the same custom draft after retry", async () => {
   let attempts = 0;
   const test = harness(false, base => async (path, init) => {

@@ -1508,6 +1508,7 @@
     },
     "yaml": {
       "title": "YAML configuration",
+      "locate": "Double-click a field to find it in the other panes.",
       "description": "Edit custom override YAML alongside chart defaults and preview the final merged values live.",
       "defaults": "Default values",
       "custom": "Custom overrides",

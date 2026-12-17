@@ -1496,6 +1496,7 @@
     },
     "yaml": {
       "title": "YAML 配置",
+      "locate": "双击字段，在其他栏定位同一字段。",
       "description": "对照 Chart 默认配置编辑自定义覆盖 YAML，右侧实时预览合并后的最终配置。",
       "defaults": "默认配置",
       "custom": "自定义配置",

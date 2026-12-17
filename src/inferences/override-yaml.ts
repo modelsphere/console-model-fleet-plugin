@@ -25,7 +25,7 @@ function documentValues(document: Document): Values {
 }
 
 // One parse of a text an editor shows: its values or why it has none, and its keys' lines.
-export function readYaml(text: string): { values?: Values; error?: string; keys: KeyLine[] } {
+export function readYaml(text: string): { values?: Values; error?: string; keys: YamlField[] } {
   const document = parseDocument(text, { uniqueKeys: true });
   const keys = documentKeys(document, text);
   try {
@@ -144,13 +144,20 @@ export interface KeyLine {
   line: number;
 }
 
+export interface YamlField extends KeyLine {
+  column: number;
+  // Unlike the search label, this distinguishes literal dots in keys and
+  // follows named list items even when the merged list has a different order.
+  id: string;
+}
+
 // Every key in a YAML text with the line it sits on, a list item as [i]. Text
 // that does not parse still yields the keys before the error.
-export function keyLines(text: string): KeyLine[] {
+export function keyLines(text: string): YamlField[] {
   return documentKeys(parseDocument(text), text);
 }
 
-function documentKeys(document: Document, text: string): KeyLine[] {
+function documentKeys(document: Document, text: string): YamlField[] {
   const starts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   const lineOf = (offset: number) => {
@@ -162,19 +169,27 @@ function documentKeys(document: Document, text: string): KeyLine[] {
     }
     return lo;
   };
-  const out: KeyLine[] = [];
-  const walk = (node: unknown, prefix: string) => {
+  const out: YamlField[] = [];
+  const walk = (node: unknown, prefix: string, parentId: string) => {
     if (isYamlMap(node)) {
       for (const pair of node.items) {
         const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
         const path = prefix ? `${prefix}.${key}` : key;
+        const id = `${parentId}.${JSON.stringify(key)}`;
         const at = isNode(pair.key) ? pair.key.range?.[0] : undefined;
-        if (at !== undefined) out.push({ path, line: lineOf(at) });
-        walk(pair.value, path);
+        if (at !== undefined) {
+          const line = lineOf(at);
+          out.push({ path, line, column: at - starts[line], id });
+        }
+        walk(pair.value, path, id);
       }
-    } else if (isSeq(node)) node.items.forEach((item, i) => walk(item, `${prefix}[${i}]`));
+    } else if (isSeq(node)) node.items.forEach((item, i) => {
+      const name = isYamlMap(item) ? item.get("name", true) : undefined;
+      const key = isScalar(name) ? `name=${JSON.stringify(name.value)}` : i;
+      walk(item, `${prefix}[${i}]`, `${parentId}[${key}]`);
+    });
   };
-  walk(document.contents, "");
+  walk(document.contents, "", "");
   return out;
 }
 
