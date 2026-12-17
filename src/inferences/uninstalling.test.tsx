@@ -103,10 +103,10 @@ function renderList(rows: Deployment[]) {
   );
 }
 
-function renderDetail(status: ReleaseStatus, c = client(), sloSetup = false) {
+function renderDetail(status: ReleaseStatus, c = client(), sloSetup = false, releasePlan = plan) {
   c.setQueryData(["cluster"], cluster);
   c.setQueryData(["status", "models", "qwen"], status);
-  c.setQueryData(["releasePlan", "models", "qwen"], plan);
+  c.setQueryData(["releasePlan", "models", "qwen"], releasePlan);
   c.setQueryData(["objects", "models", "qwen"], { objects: [] });
   c.setQueryData(["revisions", "models", "qwen"], { revisions: [{ revision: 2 }, { revision: 3, current: true }] });
   c.setQueryData(["runs", "models", "qwen"], { hasStore: true, runs: [] });
@@ -127,6 +127,17 @@ function renderDetail(status: ReleaseStatus, c = client(), sloSetup = false) {
 afterEach(() => {
   extensions.actions.length = 0;
   extensions.data.length = 0;
+});
+
+it("lists only persistent edit keys on service details and skips empty layers", () => {
+  const c = client();
+  const render = (edit: Record<string, unknown>) =>
+    renderDetail(release(), c, false, { ...plan, layers: { ...plan.layers, edit } });
+  const html = render({ hangWatcher: { threshold: 42 }, extraArgs: ["--private-argument"], cache: null });
+  expect(html).toContain("hangWatcher.threshold, extraArgs, cache");
+  expect(html).not.toContain("--private-argument");
+  expect(render({})).not.toContain("edit.yaml");
+  c.clear();
 });
 
 describe("independent action policies", () => {

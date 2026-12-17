@@ -1,9 +1,34 @@
-import { isMap as isYamlMap, isNode, isScalar, isSeq, parseDocument, stringify, type Document } from "yaml";
+import { CST, isMap as isYamlMap, isNode, isScalar, isSeq, Lexer, parseDocument, stringify, type Document } from "yaml";
 
 export type Values = Record<string, unknown>;
 const isMap = (value: unknown): value is Values => !!value && typeof value === "object" && !Array.isArray(value);
 
 export const valuesYaml = (values: Values) => (Object.keys(values).length ? stringify(values) : "");
+
+// Preserve the original spelling and indentation of values, including # in
+// quoted strings, URLs and block scalars. Only discard YAML comment tokens.
+export function withoutYamlComments(text: string): string {
+  const lines: (string | null)[] = text.split(/\r?\n/);
+  let line = 0;
+  let scalar = false;
+  for (const token of new Lexer().lex(text)) {
+    if (!scalar && CST.tokenType(token) === "comment") {
+      const prefix = lines[line]!.slice(0, -token.length).replace(/[ \t]+$/, "");
+      lines[line] = prefix || null;
+      if (!prefix) {
+        // A blank line after a removed comment must not become part of a
+        // preceding |+ or >+ value. Keep its original terminating newline.
+        let end = line;
+        while (end + 1 < lines.length && !lines[end + 1]!.trim()) lines[++end] = null;
+        if (end === lines.length - 1) lines[end] = "";
+      }
+    }
+    // The lexer emits a marker before the raw text of a plain or block scalar.
+    scalar = token === CST.SCALAR;
+    if (token.includes("\n")) line += token.split("\n").length - 1;
+  }
+  return lines.filter(value => value !== null).join("\n");
+}
 
 // A mapping of values; an empty document is none.
 export function parseValues(text: string): Values {
@@ -25,7 +50,7 @@ function documentValues(document: Document): Values {
 }
 
 // One parse of a text an editor shows: its values or why it has none, and its keys' lines.
-export function readYaml(text: string): { values?: Values; error?: string; keys: KeyLine[] } {
+export function readYaml(text: string): { values?: Values; error?: string; keys: YamlField[] } {
   const document = parseDocument(text, { uniqueKeys: true });
   const keys = documentKeys(document, text);
   try {
@@ -63,7 +88,7 @@ export function mergeValues(previous: Values, next: Values): Values {
   }));
 }
 
-function sameValue(previous: unknown, next: unknown): boolean {
+export function sameValue(previous: unknown, next: unknown): boolean {
   if (isMap(previous) && isMap(next)) return Object.keys(previous).length === Object.keys(next).length
     && Object.keys(previous).every((key) => Object.hasOwn(next, key) && sameValue(previous[key], next[key]));
   if (Array.isArray(previous) && Array.isArray(next)) return previous.length === next.length && previous.every((value, index) => sameValue(value, next[index]));
@@ -80,10 +105,10 @@ function changedValues(previous: Values, next: Values): Values {
   }));
 }
 
-function leaves(values: Values, prefix = ""): string[] {
+export function overrideKeys(values: Values, prefix = ""): string[] {
   return Object.entries(values).flatMap(([key, value]) => {
     const path = prefix ? `${prefix}.${key}` : key;
-    return isMap(value) && Object.keys(value).length ? leaves(value, path) : [path];
+    return isMap(value) && Object.keys(value).length ? overrideKeys(value, path) : [path];
   });
 }
 
@@ -91,7 +116,7 @@ function leaves(values: Values, prefix = ""): string[] {
 // final, merged into the overrides already there.
 export function overrideEdit(base: Values, edits: Values, final: Values): { edits: Values; changes: number } {
   const changes = changedValues(base, final);
-  return { edits: mergeValues(edits, changes), changes: leaves(changes).length };
+  return { edits: mergeValues(edits, changes), changes: overrideKeys(changes).length };
 }
 
 export interface KeyLine {
@@ -100,13 +125,22 @@ export interface KeyLine {
   line: number;
 }
 
+export interface YamlField extends KeyLine {
+  column: number;
+  // The actual mapping keys and sequence indexes in this pane.
+  segments: (string | number)[];
+  // The shared path distinguishes literal dots and follows named list items
+  // even when the merged list has a different order.
+  id: string;
+}
+
 // Every key in a YAML text with the line it sits on, a list item as [i]. Text
 // that does not parse still yields the keys before the error.
-export function keyLines(text: string): KeyLine[] {
+export function keyLines(text: string): YamlField[] {
   return documentKeys(parseDocument(text), text);
 }
 
-function documentKeys(document: Document, text: string): KeyLine[] {
+function documentKeys(document: Document, text: string): YamlField[] {
   const starts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);
   const lineOf = (offset: number) => {
@@ -118,25 +152,55 @@ function documentKeys(document: Document, text: string): KeyLine[] {
     }
     return lo;
   };
-  const out: KeyLine[] = [];
-  const walk = (node: unknown, prefix: string) => {
+  const out: YamlField[] = [];
+  const walk = (node: unknown, prefix: string, parentId: string, parents: (string | number)[]) => {
     if (isYamlMap(node)) {
       for (const pair of node.items) {
         const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
         const path = prefix ? `${prefix}.${key}` : key;
+        const id = !key || /[.[\]"\\\s]/.test(key)
+          ? `${parentId}[${JSON.stringify(key)}]`
+          : parentId ? `${parentId}.${key}` : key;
+        const segments = [...parents, key];
         const at = isNode(pair.key) ? pair.key.range?.[0] : undefined;
-        if (at !== undefined) out.push({ path, line: lineOf(at) });
-        walk(pair.value, path);
+        if (at !== undefined) {
+          const line = lineOf(at);
+          out.push({ path, line, column: at - starts[line], id, segments });
+        }
+        walk(pair.value, path, id, segments);
       }
-    } else if (isSeq(node)) node.items.forEach((item, i) => walk(item, `${prefix}[${i}]`));
+    } else if (isSeq(node)) node.items.forEach((item, i) => {
+      const name = isYamlMap(item) ? item.get("name", true) : undefined;
+      const key = isScalar(name) ? `name=${JSON.stringify(name.value)}` : i;
+      walk(item, `${prefix}[${i}]`, `${parentId}[${key}]`, [...parents, i]);
+    });
   };
-  walk(document.contents, "");
+  walk(document.contents, "", "", []);
   return out;
+}
+
+// Copy the selected subtree under its original parents. A sequence contributes
+// just the selected entry, with its name so that pasting targets the same item.
+export function fieldYaml(values: Values, field: YamlField): string {
+  const pick = (value: unknown, depth: number): unknown => {
+    if (depth === field.segments.length) return value;
+    const segment = field.segments[depth];
+    if (typeof segment === "number" && Array.isArray(value)) {
+      const item = value[segment];
+      const child = pick(item, depth + 1);
+      return [isMap(item) && Object.hasOwn(item, "name") && isMap(child) ? { name: item.name, ...child } : child];
+    }
+    if (typeof segment === "string" && isMap(value) && Object.hasOwn(value, segment)) {
+      return { [segment]: pick(value[segment], depth + 1) };
+    }
+    throw new Error("YAML field is missing");
+  };
+  return stringify(pick(values, 0));
 }
 
 // The keys matching query, ignoring case: a key named it first, then a path
 // starting with it, then one containing it, in line order within each.
-export function searchKeys(keys: KeyLine[], query: string, limit = 8): KeyLine[] {
+export function searchKeys<T extends KeyLine>(keys: T[], query: string, limit = 8): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const rank = ({ path }: KeyLine) => {
@@ -151,10 +215,19 @@ export function searchKeys(keys: KeyLine[], query: string, limit = 8): KeyLine[]
     .map((k) => k.key);
 }
 
+// Match both the shared path and each pane's local array indexes. Deduplicate
+// after matching so that a reordered item can be found at either index.
+export function searchYamlFields(panes: YamlField[][], query: string) {
+  const fields = panes.flat();
+  const aliases = fields.filter(key => key.id !== key.path).map(({ id, line }) => ({ id, path: id, line }));
+  const matches = searchKeys([...fields, ...aliases], query, Infinity);
+  return [...new Set(matches.map(key => key.id))].map(path => ({ path }));
+}
+
 // The overridden paths, undefined for invalid YAML.
 export function overridePaths(text: string): string[] | undefined {
   try {
-    return leaves(parseValues(text));
+    return overrideKeys(parseValues(text));
   } catch {
     return undefined;
   }

@@ -594,9 +594,7 @@
 .fleet-member-editor-instance { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .fleet-member-editor-instance > div { flex: 1; height: 100%; min-height: 0; }
 .fleet-member-editor-instance[hidden] { display: none; }
-.fleet-member-sync { flex-shrink: 0; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted-foreground); }
 .fleet-parameter-panel { position: relative; }
-.fleet-inline-editor-maximized { position: absolute; inset: 0; z-index: 20; }
 
 /* Vertical top-to-bottom execution timeline on /inference-fleets/new. */
 .fleet-exec-steps {

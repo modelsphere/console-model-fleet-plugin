@@ -220,23 +220,67 @@
     opacity: 0.5;
   }
 
+  .ms-wizard-yaml-fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: var(--card);
+    overflow: hidden;
+  }
+
   .ms-wizard-yaml-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: clamp(14rem, 40vh, 28rem);
     gap: 0.875rem;
-    height: 100%;
-    min-height: 440px;
+    min-height: 0;
   }
 
   @media (min-width: 1024px) {
     .ms-wizard-yaml-grid {
       grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-rows: minmax(0, 1fr);
+      height: clamp(16rem, 52vh, 40rem);
+    }
+
+    /* Share the header row so wrapped controls move all three editors together. */
+    @supports (grid-template-rows: subgrid) {
+      .ms-wizard-yaml-grid {
+        grid-template-rows: auto minmax(0, 1fr);
+        row-gap: 0;
+      }
+
+      .ms-wizard-yaml-grid > .ms-wizard-yaml-pane {
+        display: grid;
+        grid-row: span 2;
+        grid-template-rows: subgrid;
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    /* In step two, fill the space left below the toolbar and search box.
+       Long YAML must never determine the height of the fieldset or grid. */
+    .ms-wizard-yaml-body {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .ms-wizard-yaml-body > fieldset,
+    .ms-wizard-yaml-body .ms-wizard-yaml-workspace {
+      flex: 1 0 auto;
+      min-height: 0;
+    }
+
+    .ms-wizard-yaml-body .ms-wizard-yaml-grid {
+      height: 12rem;
+      flex: 1 0 12rem;
     }
   }
 
   .ms-wizard-yaml-pane {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     min-height: 0;
     border-radius: 0.5rem;
     border: 1px solid var(--border);
@@ -244,16 +288,29 @@
     overflow: hidden;
   }
 
+  .ms-wizard-yaml-pane pre:not([aria-hidden]),
+  .ms-wizard-yaml-pane textarea {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
   .ms-wizard-yaml-pane[data-editable="true"] {
     border-color: color-mix(in oklab, var(--primary) 50%, var(--border));
   }
 
+  .ms-wizard-yaml-pane:has(textarea[aria-invalid="true"]) {
+    border-color: var(--destructive);
+  }
+
   .ms-wizard-yaml-head {
     display: flex;
+    min-height: 3rem;
+    flex-shrink: 0;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.625rem 0.75rem;
+    padding: 0.5rem 0.75rem;
     border-bottom: 1px solid var(--border);
     background: var(--muted);
   }

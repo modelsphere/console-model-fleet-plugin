@@ -18,7 +18,7 @@ describe("Override YAML in the form", () => {
     const html = render("replicaCount: 3\nimage:\n  tag: v2\n");
     expect(html).not.toContain("<textarea");
     expect(html).toMatch(/<input[^>]*readOnly[^>]*value="replicaCount, image.tag"|<input[^>]*value="replicaCount, image.tag"[^>]*readOnly/);
-    expect(html).toMatch(/aria-label="(Edit|编辑)"/);
+    expect(html).toMatch(/aria-label="(Edit|编辑) YAML"/);
   });
 
   it("says when the overrides are not valid YAML", () => {
@@ -30,17 +30,22 @@ describe("Override YAML in the form", () => {
 describe("YAML textarea", () => {
   it("draws the text highlighted under a transparent textarea holding it", async () => {
     const { YamlTextarea } = await import("./YamlTextarea");
-    const html = renderToStaticMarkup(<YamlTextarea aria-label="final" value={"# chart\nreplicaCount: 2\n"} onChange={() => {}} />);
+    const html = renderToStaticMarkup(<YamlTextarea aria-label="final" value={'# chart\nreplicaCount: 2\nenabled: true\nenv:\n  - name: "MODE"\n'} onChange={() => {}} />);
     expect(html).toMatch(/<textarea[^>]*>[\s\S]*replicaCount: 2[\s\S]*<\/textarea>/);
+    expect(html).toMatch(/<textarea[^>]*style="[^"]*color:transparent;[^"]*caret-color:var\(--code-fg\)/);
     expect(html).toContain('style="color:var(--code-comment)"># chart</span>');
     expect(html).toContain('style="color:var(--code-key)">replicaCount</span>');
+    expect(html).toContain('style="color:var(--code-number)">2</span>');
+    expect(html).toContain('style="color:var(--code-keyword)">true</span>');
+    expect(html).toContain('style="color:var(--code-key)">name</span>');
+    expect(html).toContain('style="color:var(--code-string)">&quot;MODE&quot;</span>');
   });
 });
 
 describe("key search", () => {
   it("is a search box, its matches listed only once typed into", async () => {
     const { KeySearch } = await import("./KeySearch");
-    const html = renderToStaticMarkup(<KeySearch keys={[{ path: "image.tag", line: 2 }]} onJump={() => {}} />);
+    const html = renderToStaticMarkup(<KeySearch search={() => [{ path: "image.tag", line: 2 }]} onJump={() => {}} />);
     expect(html).toMatch(/placeholder="(Search keys|搜索 key)"/);
     expect(html).not.toContain('role="listbox"');
   });

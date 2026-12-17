@@ -1,21 +1,24 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput, cn } from "@modelsphere/ui";
 import { Search } from "lucide-react";
 import { useT } from "@inferences/i18n";
-import { searchKeys, type KeyLine } from "../override-yaml";
 
-// A search over a YAML text's keys; picking one jumps to its line. Arrow keys
-// move through the matches and Enter takes the highlighted one.
-export function KeySearch({ keys, onJump }: { keys: KeyLine[]; onJump: (line: number) => void }) {
+// A single document can show a line number. A shared result has a different
+// line in each pane, so only the path is shown.
+export function KeySearch<T extends { path: string; line?: number }>({ search, onJump }: {
+  search: (query: string) => T[];
+  onJump: (key: T) => void;
+}) {
   const t = useT();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const hits = useMemo(() => searchKeys(keys, query), [keys, query]);
-  const jump = (key?: KeyLine) => {
+  const list = useRef<HTMLUListElement>(null);
+  const hits = useMemo(() => open && query.trim() ? search(query) : [], [open, search, query]);
+  const jump = (key?: T) => {
     if (!key) return;
     setOpen(false);
-    onJump(key.line);
+    onJump(key);
   };
   return (
     <div className="relative">
@@ -31,12 +34,15 @@ export function KeySearch({ keys, onJump }: { keys: KeyLine[]; onJump: (line: nu
           aria-expanded={open}
           onChange={(e) => (setQuery(e.target.value), setActive(0), setOpen(true))}
           onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onBlur={() => setOpen(false)}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               setOpen(true);
-              setActive((i) => Math.max(0, Math.min(hits.length - 1, i + (e.key === "ArrowDown" ? 1 : -1))));
+              const next = Math.max(0, Math.min(hits.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+              setActive(next);
+              list.current?.children[next]?.scrollIntoView({ block: "nearest" });
             } else if (e.key === "Enter") {
               e.preventDefault();
               jump(hits[active]);
@@ -45,7 +51,7 @@ export function KeySearch({ keys, onJump }: { keys: KeyLine[]; onJump: (line: nu
         />
       </InputGroup>
       {open && query.trim() && (
-        <ul role="listbox" className="absolute inset-x-0 top-full z-50 mt-1 max-h-64 overflow-auto rounded-md border bg-popover p-1 shadow-md">
+        <ul key={query} ref={list} role="listbox" className="absolute inset-x-0 top-full z-50 mt-1 max-h-64 overflow-auto rounded-md border bg-popover p-1 shadow-md">
           {hits.length ? (
             hits.map((key, i) => (
               <li
@@ -53,11 +59,12 @@ export function KeySearch({ keys, onJump }: { keys: KeyLine[]; onJump: (line: nu
                 role="option"
                 aria-selected={i === active}
                 className={cn("flex cursor-pointer items-baseline justify-between gap-3 rounded-sm px-2 py-1 font-code text-xs", i === active && "bg-accent text-accent-foreground")}
-                onMouseDown={(e) => (e.preventDefault(), jump(key))}
-                onMouseEnter={() => setActive(i)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => jump(key)}
+                onMouseMove={() => setActive(i)}
               >
-                <span className="truncate">{key.path}</span>
-                <span className="shrink-0 text-muted-foreground">{key.line + 1}</span>
+                <span className="truncate" title={key.path}>{key.path}</span>
+                {key.line !== undefined && <span className="shrink-0 text-muted-foreground">{key.line + 1}</span>}
               </li>
             ))
           ) : (

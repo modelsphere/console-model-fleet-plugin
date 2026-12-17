@@ -850,6 +850,10 @@
       "length": "最多 53 个字符"
     },
     "overrides": {
+      "editYaml": "编辑 YAML",
+      "viewYaml": "查看 YAML",
+      "warning": "覆盖值优先于表单、配方和站点配置，升级后仍会生效。列表会整体替换。",
+      "active": "此服务的 edit.yaml 持续覆盖以下配置",
       "invalid": "YAML 格式有误",
       "description": "在本次部署所有设置之上生效的 values。可加载 chart 的 values，在合并后的结果上编辑。",
       "load": "加载 chart values",
@@ -1519,6 +1523,12 @@
     },
     "yaml": {
       "title": "YAML 配置",
+      "fullscreen": "全屏",
+      "exitFullscreen": "退出全屏",
+      "locate": "单击字段在其他栏定位，双击复制字段值和父级结构。",
+      "hideComments": "隐藏注释",
+      "copied": "已复制字段值和父级结构",
+      "copyFailed": "复制失败，请手动复制。",
       "description": "对照 Chart 默认配置编辑自定义覆盖 YAML，右侧实时预览合并后的最终配置。",
       "defaults": "默认配置",
       "custom": "自定义配置",
