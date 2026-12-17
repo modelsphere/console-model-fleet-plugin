@@ -449,7 +449,6 @@ describe("MemberConfigEditor", () => {
     const { props, compose, diff } = fixture();
     await mount(props);
     await act(async () => button(sections.review).click());
-    await act(async () => button(zh.deploy.overrides.advanced, en.deploy.overrides.advanced).click());
     await input([zh.wizard.yaml.custom], "terminationGracePeriodSeconds: 90\n");
     await act(async () => button("生成预览").click());
     await vi.waitFor(() => expect(diff).toHaveBeenCalledTimes(1));
@@ -695,7 +694,6 @@ describe("MemberConfigEditor", () => {
     const { props, compose } = fixture(true);
     await mount(props);
     await act(async () => button(sections.review).click());
-    await act(async () => button(zh.deploy.overrides.advanced, en.deploy.overrides.advanced).click());
     await input(
       [zh.wizard.yaml.custom],
       "scaler:\n  enabled: true\n  minReplicas: 1\n  maxReplicas: 2\n",
@@ -754,7 +752,6 @@ describe("MemberConfigEditor", () => {
     await input(["image"], "registry.example/custom-sglang:2");
     await input([`cpu ${zh.deploy.fields.resourceColRequest}`], "3");
     await act(async () => button(sections.review).click());
-    await act(async () => button(zh.deploy.overrides.advanced, en.deploy.overrides.advanced).click());
     await input([zh.wizard.yaml.custom], "env:\n  CUSTOM_SETTING: enabled\n");
     await act(async () => button("保存配置").click());
     await vi.waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
@@ -775,7 +772,6 @@ describe("MemberConfigEditor", () => {
     const { props, compose } = fixture();
     await mount(props);
     await act(async () => button(sections.review).click());
-    await act(async () => button(zh.deploy.overrides.advanced, en.deploy.overrides.advanced).click());
     await input(
       [en.wizard.yaml.custom, zh.wizard.yaml.custom],
       "terminationGracePeriodSeconds: 90\n",
@@ -799,7 +795,6 @@ describe("MemberConfigEditor", () => {
     const { props } = fixture();
     await mount(props);
     await act(async () => button(sections.review).click());
-    await act(async () => button(zh.deploy.overrides.advanced, en.deploy.overrides.advanced).click());
     await input([zh.wizard.yaml.custom], "replicaCount: 3\n");
     await act(async () => button(sections.scale).click());
     expect(
@@ -836,7 +831,6 @@ describe("MemberConfigEditor", () => {
     ]);
     await mount(props);
     await act(async () => button(sections.review).click());
-    await act(async () => button(zh.deploy.overrides.advanced, en.deploy.overrides.advanced).click());
     await input([en.wizard.yaml.custom, zh.wizard.yaml.custom], yaml);
     await act(async () => button("保存配置").click());
     await vi.waitFor(() =>

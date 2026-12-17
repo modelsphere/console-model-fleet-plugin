@@ -1483,7 +1483,6 @@ export function WizardYamlWorkspace({
   chartLabel: string;
 }) {
   const t = useT();
-  const [advanced, setAdvanced] = useState(false);
   const editorRef = useRef<YamlTextareaHandle>(null);
   const parsed = useMemo(() => readYaml(draft), [draft]);
 
@@ -1543,17 +1542,11 @@ export function WizardYamlWorkspace({
           </div>
         </section>
 
-        <section className="ms-wizard-yaml-pane" data-editable={advanced} aria-label={t("wizard.yaml.custom")}>
+        <section className="ms-wizard-yaml-pane" data-editable="true" aria-label={t("wizard.yaml.custom")}>
           <div className="ms-wizard-yaml-head">
             <span className="text-xs font-medium">{t("wizard.yaml.custom")}</span>
             <div className="flex items-center gap-2">
-              {advanced ? (
-                <Badge variant="info">{t("wizard.yaml.editable")}</Badge>
-              ) : (
-                <Button type="button" size="xs" variant="outline" onClick={() => setAdvanced(true)}>
-                  {t("deploy.overrides.advanced")}
-                </Button>
-              )}
+              <Badge variant="info">{t("wizard.yaml.editable")}</Badge>
               <CopyButton text={draft} label="复制自定义配置" />
             </div>
           </div>
@@ -1563,7 +1556,7 @@ export function WizardYamlWorkspace({
               aria-label={t("wizard.yaml.custom")}
               invalid={Boolean(parsed.error)}
               value={draft}
-              onChange={advanced ? onDraftChange : undefined}
+              onChange={onDraftChange}
               className="min-h-0 flex-1"
             />
           </div>

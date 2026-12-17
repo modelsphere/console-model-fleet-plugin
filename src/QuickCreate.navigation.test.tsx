@@ -397,8 +397,7 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   await click("配置 H800");
   await click("编辑 YAML");
   expect(container.querySelector('.fleet-member-editor-instance:not([hidden]) [aria-label="配置章节"]')).toBeNull();
-  expect(field("自定义配置")?.readOnly).toBe(true);
-  await click("高级编辑");
+  expect(container.textContent).not.toContain("高级编辑");
   expect(field("自定义配置")?.readOnly).toBe(false);
   await input("自定义配置", "model: [");
   await click("最大化");
@@ -410,7 +409,6 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   expect(container.querySelector(".fleet-inline-editor-maximized")).toBeNull();
   await click("配置 A100");
   await click("编辑 YAML");
-  await click("高级编辑");
   await input("自定义配置", "env:\n  - name: ONLY_A100\n    value: kept\n");
   await click("配置 H800");
   await click("编辑 YAML");
@@ -422,7 +420,6 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   expect(field("自定义配置")?.value).toBe("model: [");
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(true));
   expect(test.calls.some(call => call.path.endsWith("/plans"))).toBe(false);
-  await click("高级编辑");
   await input("自定义配置", "extraArgs:\n  - --only-h800\n");
   await review();
   await click("创建模型服务");
@@ -479,12 +476,10 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   await input("固定副本数", "2");
   await click("编辑 YAML");
   const targetYaml = "replicaCount: 2\nenv:\n  - name: TARGET_ONLY\n    value: retained\n";
-  await click("高级编辑");
   await input("自定义配置", targetYaml);
   await click("配置 H800");
   await click("编辑 YAML");
   const sourceYaml = "storageKVOffload:\n  enabled: true\n  storage_backend: mooncake\n  mooncake:\n    master: mooncake:50051\n";
-  await click("高级编辑");
   await input("自定义配置", sourceYaml);
   await click("编辑 YAML");
   await ready(() => expect(button("同步通用配置").disabled).toBe(false));
@@ -563,7 +558,6 @@ it("invalidates a stale non-default draft when a hardware group is unchecked and
   await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("sglang-alt-a100"));
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
   await click("编辑 YAML");
-  await click("高级编辑");
   await input("自定义配置", "staleFromAlt: true\n");
   await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("已改"));
   await click("上一步");
@@ -643,7 +637,6 @@ it("filters models by downloaded model-store files and lets step two pick a down
   expect(container.textContent).not.toContain("从「模型文件」快速填入");
   // Edit custom member YAML first and confirm selecting a downloaded path inside 运行与资源 preserves unrelated edits.
   await click("编辑 YAML");
-  await click("高级编辑");
   await input("自定义配置", "env:\n  - name: KEEP_CUSTOM_EDIT\n    value: preserved\n");
   await click("编辑 YAML");
   await click("运行与资源");
@@ -708,10 +701,12 @@ it("loads chart defaults on step two and round-trips form values without persist
   const pane = (name: string) => container.querySelector(`section[aria-label="${name}"]`)?.textContent;
   expect(pane("默认配置")).toContain("# from chart");
   expect(pane("最终配置")).toContain("from-site");
+  expect(pane("默认配置")).toContain("只读");
+  expect(pane("自定义配置")).toContain("可编辑");
+  expect(pane("最终配置")).toContain("只读");
   expect(field("自定义配置")?.value).toContain("replicaCount: 2");
   expect(field("自定义配置")?.value).toContain("localPath: /weights/custom");
   expect(field("自定义配置")?.value).not.toContain("hangWatcher");
-  await click("高级编辑");
   await input("自定义配置", "replicaCount: 3\nmodel:\n  localPath: /weights/new\nserviceMonitor:\n  enabled: true\nhangWatcher:\n  threshold: 90\n");
   await click("编辑 YAML");
   expect(field("模型权重目录")?.value).toBe("/weights/new");
@@ -748,12 +743,10 @@ it("keeps the form usable when Helm defaults fail and restores the baseline when
   await click("加载 chart values");
   await ready(() => expect(container.querySelector('section[aria-label="默认配置"]')?.textContent).toContain("serviceMonitor"));
   expect(attempts).toBe(2);
-  await click("高级编辑");
   await input("自定义配置", field("自定义配置")!.value.replace("value: 3", "value: 2"));
   await click("编辑 YAML");
   expect(field("最多副本")?.value).toBe("2");
   await click("编辑 YAML");
-  await click("高级编辑");
   await input("自定义配置", "");
   await click("编辑 YAML");
   expect(field("固定副本数")?.value).toBe("1");
@@ -785,7 +778,6 @@ it("uses the same default-first arrays in the YAML preview and Swiss request, ke
   await mount(test);
   await configure();
   await click("编辑 YAML");
-  await click("高级编辑");
   const text = [
     "engine:", "  flags: [--shared, --mine, --mine]",
     "  env:", "    - name: MODE", "      value: new-mode", "    - name: ADD", "      value: add-mode",
@@ -831,7 +823,6 @@ it("waits for missing array defaults, then revalidates the same custom draft aft
   await configure();
   await click("编辑 YAML");
   await ready(() => expect(container.textContent).toContain("chart unavailable"));
-  await click("高级编辑");
   await input("自定义配置", "extraArgs: [--mine, --mine]");
   await ready(() => expect(button("下一步：检查并创建").disabled).toBe(true));
   await click("加载 chart values");
@@ -853,7 +844,6 @@ it("does not append default peers to a form-generated list when editing another 
   await click("编辑 YAML");
   const generated = field("自定义配置")!.value;
   expect(generated).toContain("maxConcurrency: 24");
-  await click("高级编辑");
   await input("自定义配置", generated + "extraArgs: [--custom]\n");
   const final = container.querySelector('section[aria-label="最终配置"]')!.textContent;
   expect(final).toContain("maxConcurrency");
