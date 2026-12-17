@@ -1,6 +1,6 @@
-import { Alert, AlertDescription, Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle, Spinner } from "@modelsphere/ui";
+import { Alert, AlertDescription, Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, Spinner } from "@modelsphere/ui";
 import { Info } from "lucide-react";
-import { SLOCard } from "@swiss/components/SLOCard";
+import { SLOActions, SLOCard, useSLOForm } from "@swiss/components/SLOCard";
 import type { ServicePolicySLO } from "@inferences/extensions/types";
 import { useT } from "@inferences/i18n";
 
@@ -11,9 +11,24 @@ export interface SLOTarget {
 
 // The cluster resources tab shows the stored SLO; editing it is an action, so
 // the form opens here from the header rather than as a tab of its own.
-export function SLOSheet({ target, canEdit, sloPolicy, setup, waiting, onClose }: { target: SLOTarget | null; canEdit: boolean; sloPolicy?: ServicePolicySLO; setup?: boolean; waiting?: boolean; onClose: () => void }) {
-  const t = useT();
+interface SLOSheetProps {
+  target: SLOTarget | null;
+  canEdit: boolean;
+  sloPolicy?: ServicePolicySLO;
+  setup?: boolean;
+  waiting?: boolean;
+  onClose: () => void;
+}
+
+export function SLOSheet({ target, ...props }: SLOSheetProps) {
   if (!target) return null;
+  return <SLOSheetContent key={`${target.namespace}/${target.release}`} {...props} target={target} />;
+}
+
+function SLOSheetContent({ target, canEdit, sloPolicy, setup, waiting, onClose }: SLOSheetProps & { target: SLOTarget }) {
+  const t = useT();
+  const f = useSLOForm({ ...target, onSaved: setup ? onClose : undefined, sloPolicy, waiting });
+  const editable = canEdit && sloPolicy?.canEdit !== false && !sloPolicy?.inherited;
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()} dismissible>
       <SheetContent size="md" className="gap-0">
@@ -28,15 +43,19 @@ export function SLOSheet({ target, canEdit, sloPolicy, setup, waiting, onClose }
               <AlertDescription>{t("slo.setup", { release: target.release })}</AlertDescription>
             </Alert>
           )}
-          {/* SLOCard reads the requirement once; before the install applies it would settle on "not registered". */}
           {waiting ? (
             <div className="flex justify-center py-10">
               <Spinner size="lg" text={t("slo.waiting")} />
             </div>
           ) : (
-            <SLOCard key={`${target.namespace}/${target.release}`} namespace={target.namespace} release={target.release} canEdit={canEdit} sloPolicy={sloPolicy} onSaved={setup ? onClose : undefined} />
+            <SLOCard f={f} canEdit={editable} sloPolicy={sloPolicy} />
           )}
         </SheetBody>
+        {!waiting && (
+          <SheetFooter>
+            <SLOActions f={f} canEdit={editable} onClose={onClose} />
+          </SheetFooter>
+        )}
       </SheetContent>
     </Sheet>
   );
