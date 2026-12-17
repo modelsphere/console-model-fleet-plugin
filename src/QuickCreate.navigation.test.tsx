@@ -26,11 +26,14 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-function button(label: string) {
-  const found = [...container.querySelectorAll("button")].find(element =>
+function control<T extends HTMLElement>(selector: string, label: string) {
+  const found = [...container.querySelectorAll<T>(selector)].find(element =>
     !element.closest("[hidden]") && (element.textContent?.trim() === label || element.getAttribute("aria-label") === label));
-  if (!found) throw new Error(`Missing button ${label}: ${container.textContent}`);
+  if (!found) throw new Error(`Missing ${selector} ${label}: ${container.textContent}`);
   return found;
+}
+function button(label: string) {
+  return control<HTMLButtonElement>("button", label);
 }
 async function ready(check: () => void) {
   await vi.waitFor(async () => {
@@ -39,7 +42,7 @@ async function ready(check: () => void) {
   }, { timeout: 3000, interval: 15 });
 }
 async function click(label: string) {
-  await act(() => button(label).click());
+  await act(() => control('button, [role="switch"]', label).click());
 }
 function field(label: string) {
   return [...container.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input,textarea")]
@@ -960,9 +963,13 @@ it("loads chart defaults on step two and round-trips form values without persist
   await input("固定副本数", "2");
   await click("运行与资源");
   await input("模型权重目录", "/weights/custom");
+  const yamlMode = control('[role="switch"]', "编辑 YAML");
+  expect(yamlMode.closest(".fleet-member-toolbar")).not.toBeNull();
+  expect(yamlMode.getAttribute("aria-checked")).toBe("false");
   expect(container.querySelector('button[aria-label="编辑 YAML"]')).toBeNull();
   expect(field("自定义配置")).toBeUndefined();
   await click("编辑 YAML");
+  expect(yamlMode.getAttribute("aria-checked")).toBe("true");
   expect(field("自定义配置")?.readOnly).toBe(false);
   const pane = (name: string) => container.querySelector(`section[aria-label="${name}"]`)?.textContent;
   expect(pane("默认配置")).toContain("# from chart");
@@ -975,6 +982,7 @@ it("loads chart defaults on step two and round-trips form values without persist
   expect(field("自定义配置")?.value).not.toContain("hangWatcher");
   await input("自定义配置", "replicaCount: 3\nmodel:\n  localPath: /weights/new\nserviceMonitor:\n  enabled: true\nhangWatcher:\n  threshold: 90\n");
   await click("编辑 YAML");
+  expect(yamlMode.getAttribute("aria-checked")).toBe("false");
   expect(field("模型权重目录")?.value).toBe("/weights/new");
   await click("基础配置");
   expect(field("固定副本数")?.value).toBe("3");

@@ -4,7 +4,7 @@ import { clearReplicaBounds, countRange, replicaBounds, replicaSpec, usesDefault
 import { COMMON_MEMBER_FORM_FIELDS, validateMemberCapabilities } from "../../memberConfig";
 import { DEFAULT_MODEL_LABEL_PREFIX, normalizeModelPath, withModelLabelNodeAffinity } from "../../modelStore";
 import { MemberRuntimeDiagram } from "../../MemberRuntimeDiagram";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Alert,
   AlertDescription,
@@ -16,6 +16,7 @@ import {
   FormSection,
   SectionCard,
   Spinner,
+  Switch,
   useCopy,
 } from "@modelsphere/ui";
 import type {
@@ -266,6 +267,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   });
   const [form, setForm] = useState<Form>(() => structuredClone(EMPTY));
   const [step, setStep] = useState<WizardStep>("basics");
+  const yamlModeId = useId();
   const [yamlMode, setYamlMode] = useState(false);
   const [yamlBuffer, setYamlBuffer] = useState<string>();
   const { editor, fullscreen, toggleFullscreen, exitFullscreen } = useYamlFullscreen();
@@ -999,15 +1001,19 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                 {t(fullscreen ? "wizard.yaml.exitFullscreen" : "wizard.yaml.fullscreen")}
               </Button>
             )}
-            <Button type="button" size="sm" variant={yamlMode ? "secondary" : "ghost"} aria-pressed={yamlMode}
-              onClick={() => {
-                exitFullscreen();
-                setYamlBuffer(undefined);
-                setYamlMode(!yamlMode);
-              }}
-            >
+            <label htmlFor={yamlModeId} className="cursor-pointer text-sm font-medium">
               {t("deploy.overrides.editYaml")}
-            </Button>
+            </label>
+            <Switch
+              id={yamlModeId}
+              aria-label={t("deploy.overrides.editYaml")}
+              checked={yamlMode}
+              onCheckedChange={(checked) => {
+                if (!checked) exitFullscreen();
+                setYamlBuffer(undefined);
+                setYamlMode(checked);
+              }}
+            />
           </div>
         )}
       </div>
