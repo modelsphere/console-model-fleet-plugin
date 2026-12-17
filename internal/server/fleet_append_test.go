@@ -516,3 +516,291 @@ func TestAppendCreatedNamespaceSupportsRetryAndSubsequentNameChecks(t *testing.T
 		t.Fatalf("subsequent append prepare failed: %d %s", prep2.Code, prep2.Body)
 	}
 }
+
+func TestAppendInferenceFleetMembersOptimisticConcurrencyRetry(t *testing.T) {
+	patchResourceVersion := func(t *testing.T, action ktesting.Action) string {
+		t.Helper()
+		patchAction, ok := action.(ktesting.PatchAction)
+		if !ok {
+			t.Fatalf("expected PatchAction, got %T", action)
+		}
+		var ops []struct {
+			Op    string `json:"op"`
+			Path  string `json:"path"`
+			Value any    `json:"value"`
+		}
+		if err := json.Unmarshal(patchAction.GetPatch(), &ops); err != nil {
+			t.Fatalf("unmarshal patch: %v", err)
+		}
+		for _, op := range ops {
+			if op.Op == "test" && op.Path == "/metadata/resourceVersion" {
+				rv, _ := op.Value.(string)
+				return rv
+			}
+		}
+		t.Fatalf("patch missing resourceVersion test op: %s", string(patchAction.GetPatch()))
+		return ""
+	}
+
+	t.Run("retries-on-status-resourceVersion-bump", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetResourceVersion("7")
+		record := fleetCreation{
+			OperationID: "create-1",
+			Request:     fleetRequest{Name: "qwen-dual", ModelName: "qwen3-8b", Members: []fleetMemberInput{{Name: "h800", Namespace: "models", Release: "qwen-h800"}}},
+		}
+		rawRecord, _ := json.Marshal(record)
+		fleet.SetAnnotations(map[string]string{fleetCreationAnnotation: string(rawRecord)})
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate autoconfig-controller bumping status.lastSyncTime (and thus resourceVersion)
+		// between initial GET and first Patch: the first patch fails with 422 Invalid on RV "7",
+		// then the retry fetches RV "8" and succeeds.
+		patchAttempts := 0
+		dyn.PrependReactor("patch", "modelfleets", func(action ktesting.Action) (bool, runtime.Object, error) {
+			patchAttempts++
+			rv := patchResourceVersion(t, action)
+			if patchAttempts == 1 {
+				if rv != "7" {
+					t.Errorf("first patch expected RV 7, got %q", rv)
+				}
+				bumped := fleet.DeepCopy()
+				bumped.SetResourceVersion("8")
+				_ = unstructured.SetNestedField(bumped.Object, "2026-12-17T03:40:00Z", "status", "lastSyncTime")
+				if err := dyn.Tracker().Update(cluster.ModelFleetsGVR, bumped, fleetTestNamespace); err != nil {
+					t.Errorf("simulate status RV bump: %v", err)
+				}
+				return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: cluster.ModelFleetsGVR.Group, Kind: "ModelFleet"}, fleet.GetName(), nil)
+			}
+			if rv != "8" {
+				t.Errorf("retry patch expected RV 8, got %q", rv)
+			}
+			return false, nil, nil
+		})
+
+		res := do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest)
+		if res.Code != http.StatusOK {
+			t.Fatalf("expected retry after status RV bump to succeed, got %d %s", res.Code, res.Body)
+		}
+		if patchAttempts != 2 {
+			t.Fatalf("expected 2 patch attempts, got %d", patchAttempts)
+		}
+		stored, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Get(t.Context(), "qwen-dual", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		members, _, _ := unstructured.NestedSlice(stored.Object, "spec", "members")
+		got := fleetCreationRecord(stored)
+		if len(members) != 2 || got == nil || len(got.Appends) != 1 || got.Appends[0].OperationID != "append-1" {
+			t.Fatalf("unexpected fleet state after retry: members=%d record=%+v", len(members), got)
+		}
+	})
+
+	t.Run("preserves-concurrent-append-on-retry", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetResourceVersion("7")
+		record := fleetCreation{
+			OperationID: "create-1",
+			Request:     fleetRequest{Name: "qwen-dual", ModelName: "qwen3-8b", Members: []fleetMemberInput{{Name: "h800", Namespace: "models", Release: "qwen-h800"}}},
+		}
+		rawRecord, _ := json.Marshal(record)
+		fleet.SetAnnotations(map[string]string{fleetCreationAnnotation: string(rawRecord)})
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		patchAttempts := 0
+		dyn.PrependReactor("patch", "modelfleets", func(action ktesting.Action) (bool, runtime.Object, error) {
+			patchAttempts++
+			if patchAttempts == 1 {
+				concurrent := fleet.DeepCopy()
+				concurrent.SetResourceVersion("8")
+				existingMembers, _, _ := unstructured.NestedSlice(concurrent.Object, "spec", "members")
+				existingMembers = append(existingMembers, map[string]any{
+					"name":     "member-03",
+					"backend":  map[string]any{"modelRouteRef": "models/qwen-03", "serviceRef": "models/qwen-03"},
+					"hardware": map[string]any{"vendor": "nvidia", "model": "NVIDIA-H100-80GB-HBM3", "replicas": int64(1)},
+				})
+				_ = unstructured.SetNestedSlice(concurrent.Object, existingMembers, "spec", "members")
+				concurrentRecord := record
+				concurrentRecord.Request.Members = append(append([]fleetMemberInput(nil), record.Request.Members...), fleetMemberInput{Name: "member-03", Namespace: "models", Release: "qwen-03"})
+				concurrentRecord.Appends = []fleetAppendRecord{{OperationID: "append-concurrent", Members: []fleetMemberInput{{Name: "member-03", Namespace: "models", Release: "qwen-03"}}}}
+				data, _ := json.Marshal(concurrentRecord)
+				concurrent.SetAnnotations(map[string]string{fleetCreationAnnotation: string(data)})
+				if err := dyn.Tracker().Update(cluster.ModelFleetsGVR, concurrent, fleetTestNamespace); err != nil {
+					t.Errorf("simulate concurrent append: %v", err)
+				}
+				return true, nil, apierrors.NewConflict(cluster.ModelFleetsGVR.GroupResource(), fleet.GetName(), errors.New("changed"))
+			}
+			return false, nil, nil
+		})
+
+		res := do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest)
+		if res.Code != http.StatusOK {
+			t.Fatalf("expected retry preserving concurrent append to succeed, got %d %s", res.Code, res.Body)
+		}
+		stored, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Get(t.Context(), "qwen-dual", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		members, _, _ := unstructured.NestedSlice(stored.Object, "spec", "members")
+		got := fleetCreationRecord(stored)
+		if len(members) != 3 || got == nil || len(got.Request.Members) != 3 || len(got.Appends) != 2 || got.Appends[0].OperationID != "append-concurrent" || got.Appends[1].OperationID != "append-1" {
+			t.Fatalf("concurrent append was lost during retry: members=%d record=%+v", len(members), got)
+		}
+	})
+
+	t.Run("returns-idempotent-success-when-same-operation-lands-concurrently", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		patchAttempts := 0
+		dyn.PrependReactor("patch", "modelfleets", func(ktesting.Action) (bool, runtime.Object, error) {
+			patchAttempts++
+			completed := fleet.DeepCopy()
+			completed.SetResourceVersion("8")
+			completedRecord := fleetCreation{
+				Request: fleetRequest{Name: "qwen-dual", ModelName: "qwen3-8b", Members: []fleetMemberInput{{Name: "member-02", Namespace: "models", Release: "qwen-02"}}},
+				Appends: []fleetAppendRecord{{OperationID: "append-1", Members: []fleetMemberInput{{Name: "member-02", Namespace: "models", Release: "qwen-02"}}}},
+			}
+			data, _ := json.Marshal(completedRecord)
+			completed.SetAnnotations(map[string]string{fleetCreationAnnotation: string(data)})
+			if err := dyn.Tracker().Update(cluster.ModelFleetsGVR, completed, fleetTestNamespace); err != nil {
+				t.Errorf("simulate concurrent identical append: %v", err)
+			}
+			return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: cluster.ModelFleetsGVR.Group, Kind: "ModelFleet"}, fleet.GetName(), nil)
+		})
+
+		res := do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest)
+		if res.Code != http.StatusOK || patchAttempts != 1 {
+			t.Fatalf("expected idempotent 200 without second patch, got code=%d patches=%d body=%s", res.Code, patchAttempts, res.Body)
+		}
+	})
+
+	t.Run("stops-on-concurrent-member-conflict-after-refetch", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		patchAttempts := 0
+		dyn.PrependReactor("patch", "modelfleets", func(ktesting.Action) (bool, runtime.Object, error) {
+			patchAttempts++
+			conflicting := fleet.DeepCopy()
+			conflicting.SetResourceVersion("8")
+			existingMembers, _, _ := unstructured.NestedSlice(conflicting.Object, "spec", "members")
+			existingMembers = append(existingMembers, map[string]any{"name": "member-02", "backend": map[string]any{"modelRouteRef": "models/other"}})
+			_ = unstructured.SetNestedSlice(conflicting.Object, existingMembers, "spec", "members")
+			if err := dyn.Tracker().Update(cluster.ModelFleetsGVR, conflicting, fleetTestNamespace); err != nil {
+				t.Errorf("simulate conflicting member: %v", err)
+			}
+			return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: cluster.ModelFleetsGVR.Group, Kind: "ModelFleet"}, fleet.GetName(), nil)
+		})
+
+		fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest), 409, "MemberAlreadyExists")
+		if patchAttempts != 1 {
+			t.Fatalf("expected stop after conflict detected on refetch, got %d patches", patchAttempts)
+		}
+	})
+
+	t.Run("stops-on-concurrent-replacement-or-deletion", func(t *testing.T) {
+		for _, mode := range []string{"replaced", "deleting"} {
+			t.Run(mode, func(t *testing.T) {
+				srv, dyn := fleetCreateTestServer(t, nil)
+				allowAppendMemberOperations(srv)
+				fleet := fleetTestObject("qwen-dual")
+				fleet.SetResourceVersion("7")
+				if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+
+				patchAttempts := 0
+				dyn.PrependReactor("patch", "modelfleets", func(ktesting.Action) (bool, runtime.Object, error) {
+					patchAttempts++
+					mutated := fleet.DeepCopy()
+					mutated.SetResourceVersion("8")
+					if mode == "replaced" {
+						mutated.SetUID("replacement-uid")
+					} else {
+						now := metav1.Now()
+						mutated.SetDeletionTimestamp(&now)
+					}
+					if err := dyn.Tracker().Update(cluster.ModelFleetsGVR, mutated, fleetTestNamespace); err != nil {
+						t.Errorf("simulate %s: %v", mode, err)
+					}
+					return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: cluster.ModelFleetsGVR.Group, Kind: "ModelFleet"}, fleet.GetName(), nil)
+				})
+
+				wantCode := "FleetChanged"
+				if mode == "deleting" {
+					wantCode = "FleetDeleting"
+				}
+				fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest), 409, wantCode)
+				if patchAttempts != 1 {
+					t.Fatalf("expected no retry patch on %s, got %d", mode, patchAttempts)
+				}
+			})
+		}
+	})
+
+	t.Run("gives-up-after-max-attempts-when-rv-keeps-changing", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		patchAttempts := 0
+		dyn.PrependReactor("patch", "modelfleets", func(ktesting.Action) (bool, runtime.Object, error) {
+			patchAttempts++
+			bumped := fleet.DeepCopy()
+			bumped.SetResourceVersion(fmt.Sprintf("%d", 7+patchAttempts))
+			if err := dyn.Tracker().Update(cluster.ModelFleetsGVR, bumped, fleetTestNamespace); err != nil {
+				t.Errorf("simulate continuous RV churn: %v", err)
+			}
+			return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: cluster.ModelFleetsGVR.Group, Kind: "ModelFleet"}, fleet.GetName(), nil)
+		})
+
+		fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest), 409, "FleetChanged")
+		if patchAttempts != maxFleetAppendPatchAttempts {
+			t.Fatalf("expected %d patch attempts before giving up, got %d", maxFleetAppendPatchAttempts, patchAttempts)
+		}
+	})
+
+	t.Run("does-not-retry-when-rv-did-not-move", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		patchAttempts := 0
+		dyn.PrependReactor("patch", "modelfleets", func(ktesting.Action) (bool, runtime.Object, error) {
+			patchAttempts++
+			return true, nil, apierrors.NewInvalid(schema.GroupKind{Group: cluster.ModelFleetsGVR.Group, Kind: "ModelFleet"}, fleet.GetName(), nil)
+		})
+
+		fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest), 409, "FleetChanged")
+		if patchAttempts != 1 {
+			t.Fatalf("expected no retry when RV did not move, got %d patches", patchAttempts)
+		}
+	})
+}
