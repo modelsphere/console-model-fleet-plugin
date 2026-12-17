@@ -45,7 +45,7 @@ describe("YAML textarea", () => {
 describe("key search", () => {
   it("is a search box, its matches listed only once typed into", async () => {
     const { KeySearch } = await import("./KeySearch");
-    const html = renderToStaticMarkup(<KeySearch keys={[{ path: "image.tag", line: 2 }]} onJump={() => {}} />);
+    const html = renderToStaticMarkup(<KeySearch search={() => [{ path: "image.tag", line: 2 }]} onJump={() => {}} />);
     expect(html).toMatch(/placeholder="(Search keys|搜索 key)"/);
     expect(html).not.toContain('role="listbox"');
   });

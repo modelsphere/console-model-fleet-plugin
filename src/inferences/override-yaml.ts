@@ -129,8 +129,8 @@ export interface YamlField extends KeyLine {
   column: number;
   // The actual mapping keys and sequence indexes in this pane.
   segments: (string | number)[];
-  // Unlike the search label, this distinguishes literal dots in keys and
-  // follows named list items even when the merged list has a different order.
+  // The shared path distinguishes literal dots and follows named list items
+  // even when the merged list has a different order.
   id: string;
 }
 
@@ -158,7 +158,9 @@ function documentKeys(document: Document, text: string): YamlField[] {
       for (const pair of node.items) {
         const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
         const path = prefix ? `${prefix}.${key}` : key;
-        const id = `${parentId}.${JSON.stringify(key)}`;
+        const id = !key || /[.[\]"\\\s]/.test(key)
+          ? `${parentId}[${JSON.stringify(key)}]`
+          : parentId ? `${parentId}.${key}` : key;
         const segments = [...parents, key];
         const at = isNode(pair.key) ? pair.key.range?.[0] : undefined;
         if (at !== undefined) {
@@ -198,7 +200,7 @@ export function fieldYaml(values: Values, field: YamlField): string {
 
 // The keys matching query, ignoring case: a key named it first, then a path
 // starting with it, then one containing it, in line order within each.
-export function searchKeys(keys: KeyLine[], query: string, limit = 8): KeyLine[] {
+export function searchKeys<T extends KeyLine>(keys: T[], query: string, limit = 8): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const rank = ({ path }: KeyLine) => {
@@ -211,6 +213,15 @@ export function searchKeys(keys: KeyLine[], query: string, limit = 8): KeyLine[]
     .sort((a, b) => a.rank - b.rank || a.key.line - b.key.line)
     .slice(0, limit)
     .map((k) => k.key);
+}
+
+// Match both the shared path and each pane's local array indexes. Deduplicate
+// after matching so that a reordered item can be found at either index.
+export function searchYamlFields(panes: YamlField[][], query: string) {
+  const fields = panes.flat();
+  const aliases = fields.filter(key => key.id !== key.path).map(({ id, line }) => ({ id, path: id, line }));
+  const matches = searchKeys([...fields, ...aliases], query, Infinity);
+  return [...new Set(matches.map(key => key.id))].map(path => ({ path }));
 }
 
 // The overridden paths, undefined for invalid YAML.

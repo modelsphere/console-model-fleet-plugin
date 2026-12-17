@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, withoutYamlComments } from "./override-yaml";
+import { computedYaml, fieldYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, searchYamlFields, withoutYamlComments } from "./override-yaml";
 
 const defaults = `# Engine replicas.
 replicaCount: 1
@@ -161,6 +161,26 @@ describe("searchKeys", () => {
     expect(searchKeys(keys, "Tag").map((k) => k.path)).toEqual(["image.tag", "sidecar.image.tag", "tagline"]);
     expect(searchKeys(keys, "image").map((k) => k.path)).toEqual(["image", "sidecar.image", "image.tag", "sidecar.image.tag"]);
     expect(searchKeys(keys, "  ")).toEqual([]);
+  });
+});
+
+describe("searchYamlFields", () => {
+  it("distinguishes literal keys and follows names across reordered lists, including searches by local index", () => {
+    const panes = [
+      keyLines("a.b: 1\nenv: [{name: A, value: 1}, {name: B, value: 2}]"),
+      keyLines("a: {b: 2}\nenv: [{name: B, value: 3}]"),
+    ];
+    const paths = (query: string) => searchYamlFields(panes, query).map(hit => hit.path);
+    expect(paths("a.b")).toEqual(['["a.b"]', "a.b"]);
+    expect(paths("value")).toEqual(['env[name="A"].value', 'env[name="B"].value']);
+    expect(paths("env[0].value")).toEqual(paths("value"));
+    expect(paths("env[1].value")).toEqual(['env[name="B"].value']);
+    expect(paths('env[name="B"].value')).toEqual(['env[name="B"].value']);
+  });
+
+  it("lists all matching paths once even when they exceed the single-pane result limit", () => {
+    const keys = keyLines(Array.from({ length: 12 }, (_, i) => `setting${i}: true`).join("\n"));
+    expect(searchYamlFields([keys, keys, keys], "setting").map(hit => hit.path)).toEqual(keys.map(key => key.path));
   });
 });
 

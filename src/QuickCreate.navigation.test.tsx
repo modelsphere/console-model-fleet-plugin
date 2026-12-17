@@ -1087,6 +1087,59 @@ it("hides comments independently in the two read-only YAML panes and uses visibl
   expect(field("自定义配置")?.value).toBe(draft);
 });
 
+function mockYamlLayout() {
+  const block = (name: string) => container.querySelector<HTMLPreElement>(`section[aria-label="${name}"] pre`)!;
+  const left = block("默认配置");
+  const right = block("最终配置");
+  const editor = field("自定义配置") as HTMLTextAreaElement;
+  const rows = block("自定义配置").firstElementChild!;
+  // Simulate the line layout that happy-dom does not calculate.
+  for (const pre of [left, right]) {
+    [...pre.children].forEach((row, i) => {
+      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, i * 20 - pre.scrollTop, 100, 20));
+    });
+  }
+  [...rows.children].forEach((row, i) => Object.defineProperty(row, "offsetTop", { value: i * 20 }));
+  const scrolls = () => [left.scrollTop, editor.scrollTop, right.scrollTop];
+  return { left, editor, right, scrolls };
+}
+
+it("searches all visible YAML keys once and jumps only in panes containing the selected path", async () => {
+  const defaults = "# chart\nsidecar:\n  port: 10\nengine:\n  # listener\n  port: 20\nchartOnly: true\n";
+  const overrides = "chartOnly: null\nsiteOnly: true\n";
+  const test = harness(false, base => async (path, init) => path.includes("/v2/compose?")
+    ? Response.json({ helmValues: { defaults, overrides } })
+    : base(path, init));
+  await mount(test);
+  await configure();
+  await click("编辑 YAML");
+  const draft = "# note\nengine:\n  port: 30\ndraftOnly: null\n";
+  await input("自定义配置", draft);
+  const workspace = container.querySelector(".ms-wizard-yaml-workspace")!;
+  await act(() => workspace.querySelector<HTMLElement>('section[aria-label="默认配置"] [role="switch"]')!.click());
+  const { editor, scrolls } = mockYamlLayout();
+  const results = () => [...workspace.querySelectorAll<HTMLElement>('[role="option"]')];
+  const pick = (path: string) => act(() => results().find(option => option.textContent === path)!.click());
+
+  await input("搜索 key", "port");
+  expect(results().map(option => option.textContent)).toEqual(["sidecar.port", "engine.port"]);
+  await pick("engine.port");
+  expect(scrolls()).toEqual([60, 40, 100]);
+  expect(results()).toHaveLength(0);
+
+  await input("搜索 key", "only");
+  expect(results().map(option => option.textContent).sort()).toEqual(["chartOnly", "draftOnly", "siteOnly"]);
+  await pick("chartOnly");
+  expect(scrolls()).toEqual([80, 40, 100]);
+  await input("搜索 key", "draftOnly");
+  await pick("draftOnly");
+  expect(scrolls()).toEqual([80, 60, 100]);
+  await input("搜索 key", "siteOnly");
+  await act(() => { field("搜索 key")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(scrolls()).toEqual([80, 60, 120]);
+  expect(editor.value).toBe(draft);
+});
+
 it("locates YAML on single click and copies the clicked pane's branch on double click", async () => {
   const defaults = [
     "sidecar:", "  port: 10", "engine:", "  port: 20", "  onlyHere: true",
@@ -1100,18 +1153,7 @@ it("locates YAML on single click and copies the clicked pane's branch on double 
   await click("编辑 YAML");
   const text = "# note\nengine:\n  port: 30\nenv:\n  - name: B\n    value: changed\nextra: true\n";
   await input("自定义配置", text);
-  const block = (name: string) => container.querySelector<HTMLPreElement>(`section[aria-label="${name}"] pre`)!;
-  const left = block("默认配置");
-  const right = block("最终配置");
-  const editor = field("自定义配置") as HTMLTextAreaElement;
-  const rows = block("自定义配置").firstElementChild!;
-  // Simulate the line layout that happy-dom does not calculate.
-  for (const pre of [left, right]) {
-    [...pre.children].forEach((row, i) => {
-      vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, i * 20 - pre.scrollTop, 100, 20));
-    });
-  }
-  [...rows.children].forEach((row, i) => Object.defineProperty(row, "offsetTop", { value: i * 20 }));
+  const { left, editor, right, scrolls } = mockYamlLayout();
   const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
   const singleClick = (element: Element) => {
     element.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
@@ -1123,7 +1165,6 @@ it("locates YAML on single click and copies the clicked pane's branch on double 
     element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
     vi.advanceTimersByTime(300);
   });
-  const scrolls = () => [left.scrollTop, editor.scrollTop, right.scrollTop];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     editor.scrollTop = 7;

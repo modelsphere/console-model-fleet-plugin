@@ -64,7 +64,7 @@ import {
   topologyKindOf,
   type KvCacheTier,
 } from "@inferences/inference-wizard-lib";
-import { computedYaml, fieldYaml, keyLines, mergeValues, parseValues, readYaml, valuesYaml, withoutYamlComments, type YamlField } from "@inferences/override-yaml";
+import { computedYaml, fieldYaml, mergeValues, parseValues, readYaml, searchYamlFields, valuesYaml, withoutYamlComments } from "@inferences/override-yaml";
 import { RecoveryFields } from "./RecoveryFields";
 import type { RecoverySettings } from "../recovery";
 import { KeySearch } from "./KeySearch";
@@ -1519,13 +1519,23 @@ export function WizardYamlWorkspace({
   const defaultView = useYamlView(defaultText);
   const finalView = useYamlView(finalPreview.text);
   const defaults = useMemo(() => readYaml(defaultView.text), [defaultView.text]);
+  // Parse the full preview only when navigating or searching, never on
+  // every keystroke in the custom editor.
+  const panes = useMemo(() => {
+    let preview: ReturnType<typeof readYaml> | undefined;
+    return {
+      defaults,
+      custom: parsed,
+      get final() { return preview ??= readYaml(finalView.text); },
+    };
+  }, [defaults, parsed, finalView.text]);
   useEffect(() => () => clearTimeout(pendingClick.current), [defaultView.text, draft, finalView.text]);
 
-  function locate(sourcePane: YamlPane, field: YamlField) {
+  function locate(id: string, sourcePane?: YamlPane) {
+    clearTimeout(pendingClick.current);
     for (const pane of ["defaults", "custom", "final"] as const) {
       if (pane === sourcePane) continue;
-      const keys = pane === "defaults" ? defaults.keys : pane === "custom" ? parsed.keys : keyLines(finalView.text);
-      const match = keys.findLast(key => key.id === field.id);
+      const match = panes[pane].keys.findLast(key => key.id === id);
       if (!match) continue;
       if (pane === "custom") editorRef.current?.jumpTo(match.line, false);
       else jumpInBlock(pane === "defaults" ? defaultsRef.current : finalRef.current, match.line);
@@ -1538,7 +1548,7 @@ export function WizardYamlWorkspace({
       if (event.type === "click" && event.detail > 1) return;
       const position = yamlClickPosition(event.target);
       if (!position) return;
-      const source = pane === "defaults" ? defaults : pane === "custom" ? parsed : readYaml(finalView.text);
+      const source = panes[pane];
       const onLine = source.keys.filter(key => key.line === position.line);
       const field = onLine.findLast(key => key.column <= (position.column ?? 0)) ?? onLine[0];
       if (!field) return;
@@ -1548,7 +1558,7 @@ export function WizardYamlWorkspace({
       }
       // A double-click starts with a click. Leave the other panes in place
       // while the user copies a field, and keep native textarea selection.
-      pendingClick.current = setTimeout(() => locate(pane, field), 250);
+      pendingClick.current = setTimeout(() => locate(field.id, pane), 250);
     };
     return { onClick: handle, onDoubleClick: handle };
   }
@@ -1572,8 +1582,8 @@ export function WizardYamlWorkspace({
       </div>
 
       <KeySearch
-        keys={parsed.keys.length ? parsed.keys : defaults.keys}
-        onJump={line => parsed.keys.length ? editorRef.current?.jumpTo(line) : jumpInBlock(defaultsRef.current, line)}
+        search={query => searchYamlFields([panes.defaults.keys, panes.custom.keys, panes.final.keys], query)}
+        onJump={key => locate(key.path)}
       />
 
       {(parsed.error || source?.error) && (

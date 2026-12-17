@@ -25,7 +25,7 @@ import { useT } from "@inferences/i18n";
 import { KeySearch } from "./KeySearch";
 import { jumpInBlock } from "./yamlNavigation";
 import { YamlTextarea, type YamlTextareaHandle } from "./YamlTextarea";
-import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, valuesYaml, type KeyLine, type Values } from "../override-yaml";
+import { computedYaml, keyLines, mergeValues, overrideEdit, overridePaths, parseValues, readYaml, searchKeys, valuesYaml, type KeyLine, type Values } from "../override-yaml";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -262,7 +262,7 @@ function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
           </div>
           <DialogDescription className="sr-only">{o("warning")}</DialogDescription>
         </DialogHeader>
-        <KeySearch keys={view.keys} onJump={view.jump} />
+        <KeySearch search={query => searchKeys(view.keys, query)} onJump={key => view.jump(key.line)} />
 
         {/* In merge order: what the chart ships, what this deploy sets over it, the overrides as stored, and the result. */}
         <Tabs value={tab} onValueChange={(v) => switchTab(v as Tab)} className="min-h-0 min-w-0 flex-1 gap-2">
