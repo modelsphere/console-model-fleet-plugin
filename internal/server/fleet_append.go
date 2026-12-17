@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/util/retry"
 )
 
 func fleetAllSpecMembersDisabled(obj *unstructured.Unstructured) bool {
@@ -69,6 +70,99 @@ func (s *Server) fleetAppendAvailable(ctx context.Context, scope fleetScope, obj
 	return nil
 }
 
+func isOptimisticLockError(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsInvalid(err)
+}
+
+// retryOnOptimisticLock wraps client-go's retry.OnError with retry.DefaultBackoff
+// (Kubernetes's recommended backoff for resources under active controller
+// management), retrying both 409 Conflict and 422 Invalid returned when a
+// JSON Patch /metadata/resourceVersion test precondition fails.
+func retryOnOptimisticLock(ctx context.Context, fn func() error) error {
+	return retry.OnError(retry.DefaultBackoff, func(err error) bool {
+		return ctx.Err() == nil && isOptimisticLockError(err)
+	}, fn)
+}
+
+type fleetAppendInput struct {
+	ModelName   *string            `json:"modelName,omitempty"`
+	OperationID *string            `json:"operationId,omitempty"`
+	ExpectedUID *string            `json:"expectedUid,omitempty"`
+	Members     []fleetMemberInput `json:"members"`
+}
+
+type fleetAppendTargetState struct {
+	record  *fleetCreation
+	model   string
+	routes  map[string]bool
+	applied bool
+}
+
+func (s *Server) validateFleetAppendTarget(ctx context.Context, scope fleetScope, obj *unstructured.Unstructured, expectedUID, expectedModel string, input fleetAppendInput, memberRefs []string) (fleetAppendTargetState, error) {
+	if expectedUID != "" && string(obj.GetUID()) != expectedUID {
+		return fleetAppendTargetState{}, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was replaced; reload and retry")
+	}
+	if err := s.fleetAppendAvailable(ctx, scope, obj); err != nil {
+		return fleetAppendTargetState{}, err
+	}
+	record := fleetCreationRecord(obj)
+	if input.OperationID != nil && record != nil {
+		for _, previous := range record.Appends {
+			if previous.OperationID == *input.OperationID {
+				if !slices.Equal(previous.Members, input.Members) {
+					return fleetAppendTargetState{}, fleetFailure(http.StatusConflict, "OperationConflict", "append operation ID was already used with different members")
+				}
+				return fleetAppendTargetState{applied: true}, nil
+			}
+		}
+	}
+	model, _, _ := unstructured.NestedString(obj.Object, "spec", "modelName")
+	if model == "" {
+		model = obj.GetName()
+	}
+	if (input.ModelName != nil && *input.ModelName != model) || (expectedModel != "" && model != expectedModel) {
+		return fleetAppendTargetState{}, fleetFailure(http.StatusUnprocessableEntity, "ModelNameMismatch", "modelName differs from the inference fleet")
+	}
+	gatewayNS, _, _ := unstructured.NestedString(obj.Object, "spec", "gateway", "namespace")
+	if gatewayNS == "" {
+		gatewayNS = "higress-system"
+	}
+	if gatewayNS != scope.config.Gateway.Namespace {
+		return fleetAppendTargetState{}, fleetFailure(http.StatusUnprocessableEntity, "GatewayMismatch", "inference fleet uses a different gateway namespace")
+	}
+	existing, _, _ := unstructured.NestedSlice(obj.Object, "spec", "members")
+	if len(existing)+len(input.Members) > 32 {
+		return fleetAppendTargetState{}, fleetFailure(http.StatusConflict, "FleetMemberLimitReached", "inference fleet cannot contain more than 32 members")
+	}
+	names, routes, releases := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, raw := range existing {
+		member, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		memberName, _, _ := unstructured.NestedString(member, "name")
+		names[memberName] = true
+		ref, _, _ := unstructured.NestedString(member, "backend", "modelRouteRef")
+		if ns, route, err := fleetReference(ref, scope.config.Namespace); err == nil {
+			routes[ns+"/"+route] = true
+		}
+	}
+	if record != nil {
+		for _, member := range record.Request.Members {
+			releases[member.Namespace+"/"+member.Release] = true
+		}
+	}
+	for i, member := range input.Members {
+		if names[member.Name] || releases[member.Namespace+"/"+member.Release] {
+			return fleetAppendTargetState{}, &fleetError{Status: http.StatusConflict, Code: "MemberAlreadyExists", Message: "member name or release already belongs to the inference fleet", Member: member.Name}
+		}
+		if i < len(memberRefs) && routes[memberRefs[i]] {
+			return fleetAppendTargetState{}, &fleetError{Status: http.StatusConflict, Code: "MemberAlreadyExists", Message: "member ModelRoute already belongs to the inference fleet", Member: member.Name}
+		}
+	}
+	return fleetAppendTargetState{record: record, model: model, routes: routes}, nil
+}
+
 func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *http.Request) {
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
@@ -80,12 +174,7 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 		writeFleetError(w, fleetFailure(http.StatusNotFound, "FleetNotFound", "inference fleet not found"))
 		return
 	}
-	var input struct {
-		ModelName   *string            `json:"modelName,omitempty"`
-		OperationID *string            `json:"operationId,omitempty"`
-		ExpectedUID *string            `json:"expectedUid,omitempty"`
-		Members     []fleetMemberInput `json:"members"`
-	}
+	var input fleetAppendInput
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
@@ -118,73 +207,22 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 		writeFleetError(w, fleetClusterError(err))
 		return
 	}
-	if input.ExpectedUID != nil && string(obj.GetUID()) != *input.ExpectedUID {
-		writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was replaced; reload and retry"))
-		return
+	expectedUID := ""
+	if input.ExpectedUID != nil {
+		expectedUID = *input.ExpectedUID
 	}
-	if err := s.fleetAppendAvailable(ctx, scope, obj); err != nil {
+	state, err := s.validateFleetAppendTarget(ctx, scope, obj, expectedUID, "", input, nil)
+	if err != nil {
 		writeFleetError(w, err)
 		return
 	}
-	record := fleetCreationRecord(obj)
-	if input.OperationID != nil && record != nil {
-		for _, previous := range record.Appends {
-			if previous.OperationID == *input.OperationID {
-				if !slices.Equal(previous.Members, input.Members) {
-					writeFleetError(w, fleetFailure(http.StatusConflict, "OperationConflict", "append operation ID was already used with different members"))
-					return
-				}
-				w.Header().Set("Cache-Control", "no-store")
-				writeJSON(w, http.StatusOK, fleetView(obj))
-				return
-			}
-		}
-	}
-	model, _, _ := unstructured.NestedString(obj.Object, "spec", "modelName")
-	if model == "" {
-		model = obj.GetName()
-	}
-	if input.ModelName != nil && *input.ModelName != model {
-		writeFleetError(w, fleetFailure(http.StatusUnprocessableEntity, "ModelNameMismatch", "modelName differs from the inference fleet"))
+	if state.applied {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, fleetView(obj))
 		return
 	}
-	gatewayNS, _, _ := unstructured.NestedString(obj.Object, "spec", "gateway", "namespace")
-	if gatewayNS == "" {
-		gatewayNS = "higress-system"
-	}
-	if gatewayNS != cfg.Gateway.Namespace {
-		writeFleetError(w, fleetFailure(http.StatusUnprocessableEntity, "GatewayMismatch", "inference fleet uses a different gateway namespace"))
-		return
-	}
-	existing, _, _ := unstructured.NestedSlice(obj.Object, "spec", "members")
-	if len(existing)+len(input.Members) > 32 {
-		writeFleetError(w, fleetFailure(http.StatusConflict, "FleetMemberLimitReached", "inference fleet cannot contain more than 32 members"))
-		return
-	}
-	names, routes, releases := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, raw := range existing {
-		member, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		memberName, _, _ := unstructured.NestedString(member, "name")
-		names[memberName] = true
-		ref, _, _ := unstructured.NestedString(member, "backend", "modelRouteRef")
-		if ns, route, err := fleetReference(ref, cfg.Namespace); err == nil {
-			routes[ns+"/"+route] = true
-		}
-	}
-	if record != nil {
-		for _, member := range record.Request.Members {
-			releases[member.Namespace+"/"+member.Release] = true
-		}
-	}
-	for _, member := range input.Members {
-		if names[member.Name] || releases[member.Namespace+"/"+member.Release] {
-			writeFleetError(w, &fleetError{Status: http.StatusConflict, Code: "MemberAlreadyExists", Message: "member name or release already belongs to the inference fleet", Member: member.Name})
-			return
-		}
-	}
+	lockedUID := string(obj.GetUID())
+	model := state.model
 	client, err := s.newFleetSwissClient(ctx, r, cfg)
 	if err != nil {
 		writeFleetError(w, err)
@@ -218,6 +256,7 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 		checkedNamespaces[member.Namespace] = true
 	}
 	members := make([]any, 0, len(input.Members))
+	memberRefs := make([]string, 0, len(input.Members))
 	for _, member := range input.Members {
 		resolved, ref, err := client.member(ctx, cfg.Namespace, model, member, profile)
 		if err != nil {
@@ -228,44 +267,106 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 			writeFleetError(w, err)
 			return
 		}
-		if routes[ref] {
+		if state.routes[ref] {
 			writeFleetError(w, &fleetError{Status: http.StatusConflict, Code: "MemberAlreadyExists", Message: "member ModelRoute already belongs to the inference fleet", Member: member.Name})
 			return
 		}
-		routes[ref] = true
+		state.routes[ref] = true
 		members = append(members, resolved)
+		memberRefs = append(memberRefs, ref)
 	}
-	if record == nil {
-		record = &fleetCreation{Request: fleetRequest{Name: obj.GetName(), ModelName: model}}
-	}
-	if record.NamespaceClaim == "" && input.OperationID != nil && !protectedFleetNamespace(scope, obj.GetName()) &&
-		slices.ContainsFunc(input.Members, func(member fleetMemberInput) bool { return member.Namespace == obj.GetName() }) {
-		claim := fleetNamespaceClaim(scope, identityFrom(ctx).Name, obj.GetName(), *input.OperationID)
-		if ns, nsErr := kube.Dynamic().Resource(fleetNamespacesGVR).Get(ctx, obj.GetName(), metav1.GetOptions{}); nsErr == nil &&
+	var checkedNamespaceClaim bool
+	var resolvedNamespaceClaim string
+	resolveNamespaceClaim := func(fleetName string) string {
+		if checkedNamespaceClaim {
+			return resolvedNamespaceClaim
+		}
+		checkedNamespaceClaim = true
+		if input.OperationID == nil || protectedFleetNamespace(scope, fleetName) ||
+			!slices.ContainsFunc(input.Members, func(member fleetMemberInput) bool { return member.Namespace == fleetName }) {
+			return ""
+		}
+		claim := fleetNamespaceClaim(scope, identityFrom(ctx).Name, fleetName, *input.OperationID)
+		if ns, nsErr := kube.Dynamic().Resource(fleetNamespacesGVR).Get(ctx, fleetName, metav1.GetOptions{}); nsErr == nil &&
 			ns.GetDeletionTimestamp() == nil && ns.GetLabels()[managedByLabel] == namespaceManager &&
 			ns.GetAnnotations()[namespaceClaimAnnotation] == claim &&
 			(cfg.MemberAccess == nil || !cfg.MemberAccess.Automatic ||
 				ns.GetAnnotations()[memberaccess.OwnerAnnotation] == "" ||
 				ns.GetAnnotations()[memberaccess.OwnerAnnotation] == cfg.MemberAccess.Owner()) {
-			record.NamespaceClaim = claim
+			resolvedNamespaceClaim = claim
 		}
+		return resolvedNamespaceClaim
 	}
-	record.Request.Members = append(record.Request.Members, input.Members...)
-	if input.OperationID != nil {
-		record.Appends = append(record.Appends, fleetAppendRecord{OperationID: *input.OperationID, Members: input.Members})
-	}
-	creation, err := json.Marshal(record)
+
+	var updated *unstructured.Unstructured
+	firstAttempt := true
+	lastFailedRV := ""
+	err = retryOnOptimisticLock(ctx, func() error {
+		currentObj, currentState := obj, state
+		if !firstAttempt {
+			latest, getErr := kube.GetModelFleet(ctx, cfg.Namespace, name)
+			if apierrors.IsNotFound(getErr) {
+				return fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was deleted while appending; reload and retry")
+			}
+			if getErr != nil {
+				return fleetClusterError(getErr)
+			}
+			if string(latest.GetUID()) != lockedUID {
+				return fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was replaced; reload and retry")
+			}
+			if latest.GetResourceVersion() == lastFailedRV {
+				// The server rejected the patch without the resourceVersion moving,
+				// so retrying the same patch cannot resolve a concurrency race.
+				return fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet changed concurrently; retry")
+			}
+			nextState, stateErr := s.validateFleetAppendTarget(ctx, scope, latest, lockedUID, model, input, memberRefs)
+			if stateErr != nil {
+				return stateErr
+			}
+			if nextState.applied {
+				updated = latest
+				return nil
+			}
+			currentObj, currentState = latest, nextState
+		}
+		firstAttempt = false
+
+		record := currentState.record
+		if record == nil {
+			record = &fleetCreation{Request: fleetRequest{Name: currentObj.GetName(), ModelName: model}}
+		}
+		if record.NamespaceClaim == "" {
+			record.NamespaceClaim = resolveNamespaceClaim(currentObj.GetName())
+		}
+		record.Request.Members = append(record.Request.Members, input.Members...)
+		if input.OperationID != nil {
+			record.Appends = append(record.Appends, fleetAppendRecord{OperationID: *input.OperationID, Members: input.Members})
+		}
+		creation, marshalErr := json.Marshal(record)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		patched, patchErr := kube.AppendModelFleetMembers(ctx, currentObj, members, string(creation))
+		if patchErr != nil {
+			if isOptimisticLockError(patchErr) {
+				lastFailedRV = currentObj.GetResourceVersion()
+				return patchErr
+			}
+			return fleetClusterError(patchErr)
+		}
+		updated = patched
+		return nil
+	})
 	if err != nil {
+		if isOptimisticLockError(err) {
+			if ctx.Err() != nil {
+				writeFleetError(w, fleetClusterError(ctx.Err()))
+				return
+			}
+			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet changed concurrently; retry"))
+			return
+		}
 		writeFleetError(w, err)
-		return
-	}
-	updated, err := kube.AppendModelFleetMembers(ctx, obj, members, string(creation))
-	if apierrors.IsConflict(err) || apierrors.IsInvalid(err) {
-		writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet changed concurrently; retry"))
-		return
-	}
-	if err != nil {
-		writeFleetError(w, fleetClusterError(err))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
