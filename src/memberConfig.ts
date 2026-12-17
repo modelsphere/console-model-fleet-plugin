@@ -4,7 +4,13 @@ import { stringify as stringifyDraftYaml } from "yaml";
 import { mergeValues, parseValues } from "./inferences/override-yaml";
 import type { InferenceMemberConfigSaveResult } from "./memberConfigTypes";
 import { parsePdSpec, planValues, validateMemberPlan, type SwissDiff, type SwissPlan, type SwissPlanRequest } from "./api";
-import { allowedHostnamesFromPlanValues, withModelLabelNodeAffinity, withoutModelLabelNodeAffinity } from "./modelStore";
+import {
+  type HostnameConstraint,
+  hostnameConstraintFromPlanValues,
+  matchesHostnameConstraint,
+  withModelLabelNodeAffinity,
+  withoutModelLabelNodeAffinity,
+} from "./modelStore";
 import { type GpuGroup, type MemberPreview, type Preview, type Recipe } from "./creation";
 
 /** Validate engine capabilities against effective values, including hand-written YAML. */
@@ -27,8 +33,10 @@ export interface PlanWeightPodRequirement {
   cards: number;
   count: number;
   distinct: number;
-  /** Effective kubernetes.io/hostname allowlist (undefined = unrestricted, empty Set = unsatisfiable). */
+  /** Effective kubernetes.io/hostname allowlist (undefined = no finite allowlist, empty Set = unsatisfiable). */
   allowedHostnames?: ReadonlySet<string>;
+  /** Effective non-empty kubernetes.io/hostname denylist (mutually exclusive with allowedHostnames). */
+  excludedHostnames?: ReadonlySet<string>;
 }
 
 export interface PlanWeightTopology {
@@ -58,12 +66,16 @@ export function derivePlanWeightTopology(
   const pd = parsePdSpec(values);
   const gpus = positive(model?.gpus, recipe.gpusPerNode);
   const nodes = positive(lws?.enabled === true ? lws.size : model?.size, recipe.nodes);
-  const topAllowed = allowedHostnamesFromPlanValues(values);
+  const constraintFields = (constraint: HostnameConstraint | undefined) => ({
+    ...(constraint?.allowed !== undefined ? { allowedHostnames: constraint.allowed } : {}),
+    ...(constraint?.excluded !== undefined ? { excludedHostnames: constraint.excluded } : {}),
+  });
+  const topConstraint = hostnameConstraintFromPlanValues(values);
   let pods: PlanWeightPodRequirement[] = [{
     cards: gpus,
     count: nodes,
     distinct: nodes,
-    ...(topAllowed !== undefined ? { allowedHostnames: topAllowed } : {}),
+    ...constraintFields(topConstraint),
   }];
   if (pd) {
     const roles = (["prefill", "decode"] as const).map((role) => {
@@ -71,13 +83,13 @@ export function derivePlanWeightTopology(
       const cards = positive(settings.gpus, gpus);
       const size = positive(settings.size, 1);
       const replicas = positive(settings.replicas, 1);
-      const allowedHostnames = pd.colocate ? topAllowed : allowedHostnamesFromPlanValues(values, role);
+      const constraint = pd.colocate ? topConstraint : hostnameConstraintFromPlanValues(values, role);
       return {
         role,
         cards,
         count: size * replicas,
         distinct: size,
-        ...(allowedHostnames !== undefined ? { allowedHostnames } : {}),
+        ...constraintFields(constraint),
       };
     });
     pods = pd.colocate
@@ -85,7 +97,7 @@ export function derivePlanWeightTopology(
           cards: roles.reduce((total, role) => total + role.cards * role.count, 0),
           count: 1,
           distinct: 1,
-          ...(topAllowed !== undefined ? { allowedHostnames: topAllowed } : {}),
+          ...constraintFields(topConstraint),
         }]
       : roles;
   }
@@ -112,6 +124,15 @@ export function derivePlanWeightTopology(
       for (const host of pod.allowedHostnames) claimedHosts.add(host);
     }
   }
+  if (claimedHosts.size > 0) {
+    let disjointDenyDistinct = 0;
+    for (const pod of pods) {
+      if (pod.excludedHostnames && [...claimedHosts].every((host) => pod.excludedHostnames!.has(host))) {
+        disjointDenyDistinct = Math.max(disjointDenyDistinct, pod.distinct);
+      }
+    }
+    disjointMinNodes += disjointDenyDistinct;
+  }
   return {
     pods,
     minReplicas,
@@ -128,12 +149,17 @@ export function canPlacePlanWeightTopology(
 ): boolean {
   if (!nodes.length) return false;
   const available = nodes.map((node) => (typeof node.freeGpus === "number" ? Math.max(0, node.freeGpus) : node.gpus));
-  const units: { cards: number; distinct: number; allowed?: ReadonlySet<string> }[] = [];
+  const units: { cards: number; distinct: number; allowed?: ReadonlySet<string>; excluded?: ReadonlySet<string> }[] = [];
   for (const pod of topology.pods) {
     if (pod.allowedHostnames !== undefined && pod.allowedHostnames.size < pod.distinct) return false;
     const groups = (pod.count * topology.minReplicas) / pod.distinct;
     for (let instance = 0; instance < groups; instance++) {
-      units.push({ cards: pod.cards, distinct: pod.distinct, allowed: pod.allowedHostnames });
+      units.push({
+        cards: pod.cards,
+        distinct: pod.distinct,
+        allowed: pod.allowedHostnames,
+        excluded: pod.excludedHostnames,
+      });
     }
   }
   if (!units.length) return true;
@@ -144,11 +170,13 @@ export function canPlacePlanWeightTopology(
   const used = new Array<boolean>(units.length).fill(false);
   let budget = 10_000;
 
-  const eligibleFor = (unit: { cards: number; allowed?: ReadonlySet<string> }): number[] => {
+  const eligibleFor = (unit: { cards: number; allowed?: ReadonlySet<string>; excluded?: ReadonlySet<string> }): number[] => {
     const indices: number[] = [];
     for (let i = 0; i < nodes.length; i++) {
       if (available[i] < unit.cards) continue;
-      if (unit.allowed !== undefined && (!nodes[i].name || !unit.allowed.has(nodes[i].name!))) continue;
+      if (!matchesHostnameConstraint(nodes[i].name, { allowedHostnames: unit.allowed, excludedHostnames: unit.excluded })) {
+        continue;
+      }
       indices.push(i);
     }
     return indices;

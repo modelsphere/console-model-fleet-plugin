@@ -5,6 +5,8 @@ import {
   deriveModelLabelFromLocalPath,
   encodeModelLabelKey,
   groupDownloadedPaths,
+  hostnameConstraintFromPlanValues,
+  matchesHostnameConstraint,
   resolveModelWeightLabel,
   withModelLabelNodeAffinity,
   withoutModelLabelNodeAffinity,
@@ -867,5 +869,180 @@ describe("resolveModelWeightLabel", () => {
     ).toBe(true);
     // Unnamed node cannot satisfy a hostname-constrained pod.
     expect(canPlacePlanWeightTopology(overlapTopology, [{ gpus: 8, freeGpus: 8 }])).toBe(false);
+  });
+
+  it("honors hostname exclusions (NotIn, DoesNotExist, matchFields) across terms and PD roles", () => {
+    const affinityOf = (nodeSelectorTerms: unknown[]) => ({
+      nodeAffinity: {
+        requiredDuringSchedulingIgnoredDuringExecution: { nodeSelectorTerms },
+      },
+    });
+    const notInHost = (hosts: string[]) =>
+      affinityOf([{ matchExpressions: [{ key: "kubernetes.io/hostname", operator: "NotIn", values: hosts }] }]);
+    const inHost = (hosts: string[]) =>
+      affinityOf([{ matchExpressions: [{ key: "kubernetes.io/hostname", operator: "In", values: hosts }] }]);
+
+    // Single NotIn exclusion: host-a has 8 free GPUs, host-b has 4, 2-GPU deploy must download only to host-b.
+    const excludedPlan = { model: { gpus: 2 }, affinity: notInHost(["host-a"]) };
+    const excludedConstraint = hostnameConstraintFromPlanValues(excludedPlan);
+    expect(excludedConstraint?.allowed).toBeUndefined();
+    expect([...(excludedConstraint?.excluded ?? [])]).toEqual(["host-a"]);
+    expect(allowedHostnamesFromPlanValues(excludedPlan)).toBeUndefined();
+
+    const excludedTopology = derivePlanWeightTopology(excludedPlan, { gpusPerNode: 2, nodes: 1 });
+    expect([...(excludedTopology.pods[0].excludedHostnames ?? [])]).toEqual(["host-a"]);
+    const nodes = [
+      { name: "host-a", gpus: 8, freeGpus: 8 },
+      { name: "host-b", gpus: 8, freeGpus: 4 },
+    ];
+    expect(canPlacePlanWeightTopology(excludedTopology, [nodes[0]])).toBe(false);
+    expect(canPlacePlanWeightTopology(excludedTopology, [nodes[1]])).toBe(true);
+    expect(canPlacePlanWeightTopology(excludedTopology, [{ gpus: 8, freeGpus: 8 }])).toBe(false);
+
+    const eligible = nodes.filter((node) =>
+      excludedTopology.pods.some((pod) => matchesHostnameConstraint(node.name, pod)),
+    );
+    expect(eligible.map((n) => n.name)).toEqual(["host-b"]);
+    const assessment = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      files: [],
+      compatibleNodes: eligible,
+      neededNodes: excludedTopology.minNodes,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(excludedTopology, subset),
+    });
+    expect(assessment).toMatchObject({
+      status: "missing",
+      recommendedDownloadNodes: ["host-b"],
+    });
+    // Even if all nodes are passed directly, canPlacePlanWeightTopology + reverse pruning avoids host-a.
+    const directAssessment = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      files: [],
+      compatibleNodes: nodes,
+      neededNodes: excludedTopology.minNodes,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(excludedTopology, subset),
+    });
+    expect(directAssessment?.recommendedDownloadNodes).toEqual(["host-b"]);
+
+    // Ready weights only on excluded host-a must not satisfy placement when host-b is missing weights.
+    const readyOnExcluded = assessMemberWeightAvailability({
+      localPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+      modelDirs: ["/mnt/disk0/models"],
+      files: [
+        {
+          key: "Qwen-Qwen3-8B-a82fd547",
+          name: "Qwen/Qwen3-8B",
+          source: "Local",
+          node: "host-a",
+          state: "ready",
+          eligible: true,
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+        },
+      ],
+      compatibleNodes: nodes,
+      neededNodes: excludedTopology.minNodes,
+      canSatisfyNodes: (subset) => canPlacePlanWeightTopology(excludedTopology, subset),
+    });
+    expect(readyOnExcluded).toMatchObject({
+      status: "insufficient",
+      recommendedDownloadNodes: ["host-b"],
+    });
+
+    // AND within a term: In [a, b] + NotIn [a] => allow [b].
+    expect([
+      ...(allowedHostnamesFromPlanValues({
+        affinity: affinityOf([
+          {
+            matchExpressions: [
+              { key: "kubernetes.io/hostname", operator: "In", values: ["host-a", "host-b"] },
+              { key: "kubernetes.io/hostname", operator: "NotIn", values: ["host-a"] },
+            ],
+          },
+        ]),
+      }) ?? []),
+    ]).toEqual(["host-b"]);
+
+    // nodeSelector contradicting NotIn yields an empty allowlist.
+    expect(
+      allowedHostnamesFromPlanValues({
+        nodeSelector: { "kubernetes.io/hostname": "host-a" },
+        affinity: notInHost(["host-a"]),
+      })?.size,
+    ).toBe(0);
+
+    // OR across terms: NotIn [a, b] OR NotIn [b, c] => exclude only [b]; NotIn [a, b] OR In [a] => exclude [b].
+    expect([
+      ...(hostnameConstraintFromPlanValues({
+        affinity: affinityOf([
+          { matchExpressions: [{ key: "kubernetes.io/hostname", operator: "NotIn", values: ["host-a", "host-b"] }] },
+          { matchExpressions: [{ key: "kubernetes.io/hostname", operator: "NotIn", values: ["host-b", "host-c"] }] },
+        ]),
+      })?.excluded ?? []),
+    ]).toEqual(["host-b"]);
+    expect([
+      ...(hostnameConstraintFromPlanValues({
+        affinity: affinityOf([
+          { matchExpressions: [{ key: "kubernetes.io/hostname", operator: "NotIn", values: ["host-a", "host-b"] }] },
+          { matchExpressions: [{ key: "kubernetes.io/hostname", operator: "In", values: ["host-a"] }] },
+        ]),
+      })?.excluded ?? []),
+    ]).toEqual(["host-b"]);
+    // NotIn OR unrestricted term => unrestricted.
+    expect(
+      hostnameConstraintFromPlanValues({
+        affinity: affinityOf([
+          { matchExpressions: [{ key: "kubernetes.io/hostname", operator: "NotIn", values: ["host-a"] }] },
+          { matchExpressions: [{ key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] }] },
+        ]),
+      }),
+    ).toBeUndefined();
+
+    // DoesNotExist and empty term match no nodes; metadata.name matchFields NotIn excludes the named host.
+    expect(
+      allowedHostnamesFromPlanValues({
+        affinity: affinityOf([{ matchExpressions: [{ key: "kubernetes.io/hostname", operator: "DoesNotExist" }] }]),
+      })?.size,
+    ).toBe(0);
+    expect(allowedHostnamesFromPlanValues({ affinity: affinityOf([{}]) })?.size).toBe(0);
+    expect([
+      ...(hostnameConstraintFromPlanValues({
+        affinity: affinityOf([{ matchFields: [{ key: "metadata.name", operator: "NotIn", values: ["host-a"] }] }]),
+      })?.excluded ?? []),
+    ]).toEqual(["host-a"]);
+
+    // PD roles: prefill pinned to host-a, decode excludes host-a => disjoint minNodes = 2.
+    const pdDisjoint = derivePlanWeightTopology(
+      {
+        model: { gpus: 2 },
+        pd: {
+          enabled: true,
+          colocate: false,
+          prefill: { gpus: 2, affinityReplace: inHost(["host-a"]) },
+          decode: { gpus: 2, affinityReplace: notInHost(["host-a"]) },
+        },
+      },
+      { gpusPerNode: 2, nodes: 1 },
+    );
+    expect(pdDisjoint.minNodes).toBe(2);
+    expect(canPlacePlanWeightTopology(pdDisjoint, [nodes[0]])).toBe(false);
+    expect(canPlacePlanWeightTopology(pdDisjoint, nodes)).toBe(true);
+
+    // PD roles: prefill allows [host-a, host-b], decode excludes [host-a] => can share host-b (minNodes = 1).
+    const pdOverlap = derivePlanWeightTopology(
+      {
+        model: { gpus: 2 },
+        pd: {
+          enabled: true,
+          colocate: false,
+          prefill: { gpus: 2, affinityReplace: inHost(["host-a", "host-b"]) },
+          decode: { gpus: 2, affinityReplace: notInHost(["host-a"]) },
+        },
+      },
+      { gpusPerNode: 2, nodes: 1 },
+    );
+    expect(pdOverlap.minNodes).toBe(1);
+    expect(canPlacePlanWeightTopology(pdOverlap, [nodes[1]])).toBe(true);
   });
 });

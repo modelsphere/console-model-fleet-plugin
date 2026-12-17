@@ -20,6 +20,7 @@ import {
   formatModelSize,
   groupDownloadedPaths,
   matchesCatalogModel,
+  matchesHostnameConstraint,
   normalizeModelPath,
   resolveModelWeightLabel,
   type MemberWeightAvailability,
@@ -1669,10 +1670,13 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
             return false;
           }
           if (draftPinnedNode && node.Name !== draftPinnedNode) return false;
-          return topology.pods.some((pod) => pod.allowedHostnames === undefined || pod.allowedHostnames.has(node.Name!));
+          return topology.pods.some((pod) => matchesHostnameConstraint(node.Name!, pod));
         })
         .map((node) => ({ name: node.Name!, gpus: node.GPUs, freeGpus: node.gpusFree }));
       if (!compatibleNodes.length) continue;
+      if (topology.pods.some((pod) => !compatibleNodes.some((node) => matchesHostnameConstraint(node.name, pod)))) {
+        continue;
+      }
       const maxGpusPerNode = Math.max(...compatibleNodes.map((n) => n.gpus), 1);
       const neededNodes = Math.max(
         topology.minNodes,

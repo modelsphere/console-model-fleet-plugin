@@ -665,51 +665,127 @@ export interface MemberWeightAvailability {
   recommendedDownloadNodes: string[];
 }
 
-function allowedHostnamesFromAffinity(rawAffinity: unknown): Set<string> | undefined {
-  if (!isPlainRecord(rawAffinity) || !isPlainRecord(rawAffinity.nodeAffinity)) return undefined;
+export interface HostnameConstraint {
+  /** Finite allowlist (empty Set = unsatisfiable). Mutually exclusive with `excluded`. */
+  allowed?: Set<string>;
+  /** Non-empty denylist (all other named hostnames allowed). Mutually exclusive with `allowed`. */
+  excluded?: Set<string>;
+}
+
+/** True when a hostname satisfies a pod's optional allowlist or denylist. */
+export function matchesHostnameConstraint(
+  hostname: string | undefined,
+  constraint: { allowedHostnames?: ReadonlySet<string>; excludedHostnames?: ReadonlySet<string> },
+): boolean {
+  if (constraint.allowedHostnames !== undefined) {
+    return Boolean(hostname) && constraint.allowedHostnames.has(hostname!);
+  }
+  if (constraint.excludedHostnames !== undefined && constraint.excludedHostnames.size > 0) {
+    return Boolean(hostname) && !constraint.excludedHostnames.has(hostname!);
+  }
+  return true;
+}
+
+type HostnameSet =
+  | { kind: "allow"; values: Set<string> }
+  | { kind: "deny"; values: Set<string> };
+
+const unrestrictedHosts = (): HostnameSet => ({ kind: "deny", values: new Set() });
+const emptyHosts = (): HostnameSet => ({ kind: "allow", values: new Set() });
+
+function intersectHostnameSets(a: HostnameSet, b: HostnameSet): HostnameSet {
+  if (a.kind === "allow" && b.kind === "allow") {
+    return { kind: "allow", values: new Set([...a.values].filter((h) => b.values.has(h))) };
+  }
+  if (a.kind === "allow" && b.kind === "deny") {
+    return { kind: "allow", values: new Set([...a.values].filter((h) => !b.values.has(h))) };
+  }
+  if (a.kind === "deny" && b.kind === "allow") {
+    return { kind: "allow", values: new Set([...b.values].filter((h) => !a.values.has(h))) };
+  }
+  return { kind: "deny", values: new Set([...a.values, ...b.values]) };
+}
+
+function unionHostnameSets(a: HostnameSet, b: HostnameSet): HostnameSet {
+  if (a.kind === "allow" && b.kind === "allow") {
+    return { kind: "allow", values: new Set([...a.values, ...b.values]) };
+  }
+  if (a.kind === "allow" && b.kind === "deny") {
+    return { kind: "deny", values: new Set([...b.values].filter((h) => !a.values.has(h))) };
+  }
+  if (a.kind === "deny" && b.kind === "allow") {
+    return { kind: "deny", values: new Set([...a.values].filter((h) => !b.values.has(h))) };
+  }
+  return { kind: "deny", values: new Set([...a.values].filter((h) => b.values.has(h))) };
+}
+
+function trimmedStringSet(raw: unknown[]): Set<string> {
+  return new Set(
+    raw.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()),
+  );
+}
+
+function hostnameSetFromSelectorExprs(raw: unknown, key: string): HostnameSet {
+  if (!Array.isArray(raw)) return unrestrictedHosts();
+  // Multiple expressions within one nodeSelectorTerm are ANDed.
+  let result = unrestrictedHosts();
+  for (const expr of raw) {
+    if (!isPlainRecord(expr) || expr.key !== key) continue;
+    if (expr.operator === "In" && Array.isArray(expr.values)) {
+      result = intersectHostnameSets(result, { kind: "allow", values: trimmedStringSet(expr.values) });
+    } else if (expr.operator === "NotIn" && Array.isArray(expr.values)) {
+      result = intersectHostnameSets(result, { kind: "deny", values: trimmedStringSet(expr.values) });
+    } else if (expr.operator === "DoesNotExist" && key === "kubernetes.io/hostname") {
+      result = intersectHostnameSets(result, emptyHosts());
+    }
+  }
+  return result;
+}
+
+function hostnameSetFromAffinity(rawAffinity: unknown): HostnameSet {
+  if (!isPlainRecord(rawAffinity) || !isPlainRecord(rawAffinity.nodeAffinity)) return unrestrictedHosts();
   const req = rawAffinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution;
   if (!isPlainRecord(req) || !Array.isArray(req.nodeSelectorTerms) || req.nodeSelectorTerms.length === 0) {
-    return undefined;
+    return unrestrictedHosts();
   }
-  const union = new Set<string>();
+  // Multiple nodeSelectorTerms are ORed; an empty term matches no node in Kubernetes.
+  let union = emptyHosts();
   for (const term of req.nodeSelectorTerms) {
-    if (!isPlainRecord(term) || !Array.isArray(term.matchExpressions)) return undefined;
-    const hostExprs = term.matchExpressions.filter(
-      (expr): expr is { key: string; operator: string; values?: unknown[] } =>
-        isPlainRecord(expr) && expr.key === "kubernetes.io/hostname" && expr.operator === "In" && Array.isArray(expr.values),
+    if (!isPlainRecord(term)) return unrestrictedHosts();
+    const hasExprs = Array.isArray(term.matchExpressions) && term.matchExpressions.length > 0;
+    const hasFields = Array.isArray(term.matchFields) && term.matchFields.length > 0;
+    if (!hasExprs && !hasFields) continue;
+    const termSet = intersectHostnameSets(
+      hostnameSetFromSelectorExprs(term.matchExpressions, "kubernetes.io/hostname"),
+      hostnameSetFromSelectorExprs(term.matchFields, "metadata.name"),
     );
-    if (!hostExprs.length) return undefined;
-    // Multiple hostname In expressions within one term are ANDed.
-    let termHosts: Set<string> | undefined;
-    for (const expr of hostExprs) {
-      const vals = new Set(
-        (expr.values ?? []).filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()),
-      );
-      termHosts = termHosts ? new Set([...termHosts].filter((h) => vals.has(h))) : vals;
-    }
-    for (const h of termHosts ?? []) union.add(h);
+    union = unionHostnameSets(union, termSet);
+    if (union.kind === "deny" && union.values.size === 0) return union;
   }
   return union;
 }
 
 /**
- * Extracts allowed kubernetes.io/hostname values from rendered plan values
- * (top-level nodeSelector and effective required nodeAffinity hostname expressions).
- * When a PD role is provided, a non-empty pd.<role>.affinityReplace replaces the
- * top-level affinity (matching the inference charts' _pod.tpl), while nodeSelector
- * remains shared. Returns undefined when unrestricted, or an empty Set when contradictory.
+ * Extracts effective hostname constraints (`kubernetes.io/hostname` and `metadata.name`
+ * `matchFields`) from rendered plan values (top-level `nodeSelector` and effective
+ * required `nodeAffinity`, supporting `In`, `NotIn`, and `DoesNotExist` across ANDed
+ * expressions and ORed terms). When a PD role is provided, a non-empty
+ * `pd.<role>.affinityReplace` replaces the top-level `affinity` (matching the inference
+ * charts' `_pod.tpl`), while `nodeSelector` remains shared.
+ * Returns `undefined` when unrestricted, `{ allowed: Set() }` when contradictory, or a
+ * non-empty `{ excluded }` denylist when only exclusions remain.
  */
-export function allowedHostnamesFromPlanValues(
+export function hostnameConstraintFromPlanValues(
   values: Record<string, unknown> | undefined,
   role?: "prefill" | "decode",
-): Set<string> | undefined {
+): HostnameConstraint | undefined {
   if (!isPlainRecord(values)) return undefined;
-  let allowed: Set<string> | undefined;
+  let result = unrestrictedHosts();
 
   if (isPlainRecord(values.nodeSelector)) {
     const pinned = values.nodeSelector["kubernetes.io/hostname"];
     if (typeof pinned === "string" && pinned.trim()) {
-      allowed = new Set([pinned.trim()]);
+      result = intersectHostnameSets(result, { kind: "allow", values: new Set([pinned.trim()]) });
     }
   }
 
@@ -721,12 +797,21 @@ export function allowedHostnamesFromPlanValues(
     }
   }
 
-  const affinityHosts = allowedHostnamesFromAffinity(effectiveAffinity);
-  if (affinityHosts !== undefined) {
-    allowed = allowed ? new Set([...allowed].filter((h) => affinityHosts.has(h))) : affinityHosts;
-  }
+  result = intersectHostnameSets(result, hostnameSetFromAffinity(effectiveAffinity));
+  if (result.kind === "allow") return { allowed: result.values };
+  return result.values.size > 0 ? { excluded: result.values } : undefined;
+}
 
-  return allowed;
+/**
+ * Extracts a finite `kubernetes.io/hostname` allowlist from rendered plan values,
+ * returning `undefined` when no finite allowlist applies (including exclusion-only
+ * constraints — use `hostnameConstraintFromPlanValues` when enforcing `NotIn`).
+ */
+export function allowedHostnamesFromPlanValues(
+  values: Record<string, unknown> | undefined,
+  role?: "prefill" | "decode",
+): Set<string> | undefined {
+  return hostnameConstraintFromPlanValues(values, role)?.allowed;
 }
 
 export function assessMemberWeightAvailability(input: {
