@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,8 +11,6 @@ import (
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
 	"github.com/modelsphere/console-inference-fleets/internal/config"
-	"helm.sh/helm/v3/pkg/release"
-	"helm.sh/helm/v3/pkg/storage/driver"
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,19 +28,25 @@ const fleetDeletionPath = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/
 const fleetDeletionBody = `{"uid":"uid-qwen-dual","generation":1,"confirmName":"qwen-dual"}`
 
 type deletionFixture struct {
-	s            *Server
-	dyn          *dynamicfake.FakeDynamicClient
-	handler      http.Handler
-	token        string
-	deletes      int
-	fail         bool
-	exists       bool
-	revision     int
-	namespace    string
-	typed        *k8sfake.Clientset
-	backend      string
-	uid          string
-	uninstalling bool
+	s                   *Server
+	dyn                 *dynamicfake.FakeDynamicClient
+	handler             http.Handler
+	token               string
+	deletes             int
+	fail                bool
+	exists              bool
+	omitExists          bool
+	revision            int
+	namespace           string
+	typed               *k8sfake.Clientset
+	backend             string
+	uid                 string
+	helmStatus          string
+	omitPlanStatus      bool
+	uninstalling        bool
+	extraObjects        []map[string]any
+	manifestSummary     map[string]any
+	omitManifestSummary bool
 }
 
 func newDeletionFixture(t *testing.T) *deletionFixture {
@@ -96,12 +99,25 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 		obj.SetResourceVersion("1")
 		return false, nil, nil
 	})
-	f := &deletionFixture{dyn: dyn, typed: k8sfake.NewSimpleClientset(), namespace: memberNS, exists: true, revision: 1, backend: "helm"}
+	f := &deletionFixture{
+		dyn:        dyn,
+		typed:      k8sfake.NewSimpleClientset(),
+		namespace:  memberNS,
+		exists:     true,
+		revision:   1,
+		backend:    "helm",
+		uid:        "helm-release-uid",
+		helmStatus: "deployed",
+		manifestSummary: map[string]any{
+			"complete":      true,
+			"includesHooks": true,
+			"kinds":         []string{"ConfigMap", "Deployment", "ModelRoute", "Service"},
+		},
+	}
 	f.typed.Discovery().(*fake.FakeDiscovery).Resources = []*metav1.APIResourceList{
 		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
 		{GroupVersion: "coordination.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "leases", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
 	}
-	f.storeRelease(t, "ConfigMap")
 	releasePath := "/api/releases/" + memberNS + "/qwen"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer server-delete-key" || r.Header.Get("Cookie") != "" {
@@ -112,17 +128,38 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 		case "/api/cluster":
 			write(map[string]any{"clusterUID": "target-uid", "allowDeploy": true})
 		case releasePath + "/status":
+			if !f.exists {
+				body := map[string]any{"release": "qwen", "namespace": memberNS}
+				if !f.omitExists {
+					body["exists"] = false
+				}
+				write(body)
+				return
+			}
 			phase, rev, model := "applied", f.revision, "qwen3-8b"
 			if f.uninstalling {
 				phase, rev, model = "uninstalling", 0, ""
 			}
-			write(map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": "deployed", "planStatus": map[string]any{"phase": phase}})
+			body := map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": f.helmStatus}
+			if !f.omitPlanStatus {
+				body["planStatus"] = map[string]any{"phase": phase}
+			}
+			write(body)
 		case releasePath + "/plan":
 			plan := shutdownWorkerTestPlan(false)
 			plan["release"].(map[string]any)["namespace"] = memberNS
 			write(plan)
 		case releasePath + "/objects":
-			fmt.Fprintf(w, `{"objects":[{"ref":{"apiVersion":"routing.modelsphere.dev/v1alpha1","kind":"ModelRoute","name":"qwen","namespace":%q},"live":{"spec":{"nginx":{}}}}]}`, memberNS)
+			objs := []map[string]any{{
+				"ref":  map[string]any{"apiVersion": "routing.modelsphere.dev/v1alpha1", "kind": "ModelRoute", "name": "qwen", "namespace": memberNS},
+				"live": map[string]any{"spec": map[string]any{"nginx": map[string]any{}}},
+			}}
+			objs = append(objs, f.extraObjects...)
+			body := map[string]any{"objects": objs}
+			if !f.omitManifestSummary && f.manifestSummary != nil {
+				body["manifestSummary"] = f.manifestSummary
+			}
+			write(body)
 		case releasePath:
 			if r.Method != http.MethodDelete {
 				t.Errorf("unexpected method %s", r.Method)
@@ -159,33 +196,6 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 	f.s, f.handler = s, s.Handler()
 	f.token = "admin"
 	return f
-}
-
-const deletionReleaseSecret = "sh.helm.release.v1.qwen.v1"
-
-func (f *deletionFixture) storeRelease(t *testing.T, kind string) {
-	t.Helper()
-	secrets := f.typed.CoreV1().Secrets(f.namespace)
-	storage := driver.NewSecrets(secrets)
-	r := &release.Release{
-		Name: "qwen", Namespace: f.namespace, Version: 1, Info: &release.Info{Status: release.StatusDeployed},
-		Manifest: "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: qwen",
-	}
-	err := storage.Create(deletionReleaseSecret, r)
-	if errors.Is(err, driver.ErrReleaseExists) {
-		err = storage.Update(deletionReleaseSecret, r)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret, err := secrets.Get(t.Context(), deletionReleaseSecret, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret.UID = "helm-uid"
-	if _, err := secrets.Update(t.Context(), secret, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func (f *deletionFixture) record(t *testing.T) *fleetShutdownRecord {
@@ -463,7 +473,7 @@ func TestFleetDeletionPreflightAndIdentity(t *testing.T) {
 			f.submit(t)
 			switch kind {
 			case "storage":
-				f.storeRelease(t, "PersistentVolumeClaim")
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "qwen-data", "namespace": "models"}}}
 			case "shared":
 				other := fleetTestObject("other")
 				_ = unstructured.SetNestedSlice(other.Object, []any{map[string]any{"name": "shared", "backend": map[string]any{"modelRouteRef": "models/qwen"}}}, "spec", "members")
@@ -631,83 +641,365 @@ func TestFleetDeletionLLMServiceWaitsForVerifiedFinalizer(t *testing.T) {
 	}
 }
 
-func TestFleetDeletionUnreadableReleaseBlocksBeforeWithdrawal(t *testing.T) {
-	for _, failure := range []string{"Forbidden", "NotFound", "invalid Helm release encoding"} {
-		t.Run(failure, func(t *testing.T) {
+func TestFleetDeletionNeverReadsKubernetesSecrets(t *testing.T) {
+	f := newDeletionFixture(t)
+	f.typed.PrependReactor("*", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("fleetd must not access secrets"))
+	})
+	f.submit(t)
+	f.withdraw(t)
+	f.step(t, deletionUninstalling)
+	_ = f.dyn.Resource(shutdownPodsGVR).Namespace("models").Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{})
+	f.step(t, deletionFleet)
+	f.step(t, shutdownCompleted)
+	if f.deletes != 1 {
+		t.Fatalf("Swiss DELETE called %d times, want 1", f.deletes)
+	}
+	for _, action := range f.typed.Actions() {
+		if action.GetResource().Resource == "secrets" {
+			t.Fatalf("fleetd accessed Kubernetes secrets during deletion: %v", action)
+		}
+	}
+}
+
+func TestFleetDeletionObjectErrorBlocksBeforeWithdrawal(t *testing.T) {
+	f := newDeletionFixture(t)
+	f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "qwen"}, "error": "forbidden"}}
+	f.submit(t)
+	f.step(t, shutdownBlocked)
+	obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+	msg := f.record(t).Operation.Message
+	if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, "could not verify all member release objects") {
+		t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
+	}
+}
+
+func TestFleetDeletionRequiresManifestSummaryWithHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*deletionFixture)
+		wantError string
+	}{
+		{
+			name:      "missing summary fails closed",
+			mutate:    func(f *deletionFixture) { f.omitManifestSummary = true },
+			wantError: "manifest and hook summary",
+		},
+		{
+			name:      "incomplete summary fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["complete"] = false },
+			wantError: "manifest and hook summary",
+		},
+		{
+			name:      "hooks omitted fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["includesHooks"] = false },
+			wantError: "manifest and hook summary",
+		},
+		{
+			name:      "summary error fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["error"] = "failed to decode hook manifest" },
+			wantError: "manifests and hooks",
+		},
+		{
+			name:      "empty kinds fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{} },
+			wantError: "manifests and hooks",
+		},
+		{
+			name:      "blank kind fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", " "} },
+			wantError: "manifests and hooks",
+		},
+		{
+			name:      "unexpanded List fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", "List"} },
+			wantError: "unexpanded List",
+		},
+		{
+			name:      "hook pvc absent from objects blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaim"} },
+			wantError: "PersistentVolumeClaim",
+		},
+		{
+			name: "typed pvc list in summary blocks deletion",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaimList"}
+			},
+			wantError: "PersistentVolumeClaim",
+		},
+		{
+			name:      "typed pv list in summary blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"PersistentVolumeList"} },
+			wantError: "PersistentVolume",
+		},
+		{
+			name:      "typed namespace list in summary blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"NamespaceList"} },
+			wantError: "Namespace",
+		},
+		{
+			name:      "hook namespace absent from objects blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"Namespace"} },
+			wantError: "Namespace",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newDeletionFixture(t)
-			secrets := f.typed.CoreV1().Secrets("models")
-			switch failure {
-			case "NotFound":
-				if err := secrets.Delete(t.Context(), deletionReleaseSecret, metav1.DeleteOptions{}); err != nil {
-					t.Fatal(err)
-				}
-			case "Forbidden":
-				f.typed.PrependReactor("get", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-					return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), deletionReleaseSecret, errors.New("denied"))
-				})
-			default:
-				secret, err := secrets.Get(t.Context(), deletionReleaseSecret, metav1.GetOptions{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				secret.Data["release"] = []byte("private-value!!")
-				if _, err := secrets.Update(t.Context(), secret, metav1.UpdateOptions{}); err != nil {
-					t.Fatal(err)
-				}
-			}
+			tc.mutate(f)
 			f.submit(t)
 			f.step(t, shutdownBlocked)
 			obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
 			msg := f.record(t).Operation.Message
-			if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, failure) || strings.Contains(msg, "private-value") {
+			if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, tc.wantError) {
 				t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
 			}
 		})
 	}
 }
 
-func TestFleetDeletionRejectsReplacedHelmSecret(t *testing.T) {
-	f := newDeletionFixture(t)
-	f.submit(t)
-	f.withdraw(t)
-	secrets := f.typed.CoreV1().Secrets("models")
-	secret, err := secrets.Get(t.Context(), deletionReleaseSecret, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
+func TestFleetDeletionRejectsMissingOrReplacedReleaseUID(t *testing.T) {
+	t.Run("missing helm uid blocks before withdrawal", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.uid = ""
+		f.submit(t)
+		f.step(t, shutdownBlocked)
+		obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+		msg := f.record(t).Operation.Message
+		if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, "release identity") {
+			t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
+		}
+	})
+
+	t.Run("replaced helm release at same revision blocks before uninstall", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.submit(t)
+		f.withdraw(t)
+		f.uid = "helm-release-uid-replacement"
+		f.step(t, shutdownBlocked)
+		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
+			t.Fatalf("accepted replaced Helm release at same revision: %s", f.record(t).Operation.Message)
+		}
+	})
+
+	t.Run("resumed record without releaseUID blocks before uninstall", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.submit(t)
+		f.withdraw(t)
+		record := f.record(t)
+		op := record.Operation.copy()
+		op.MemberStates[0].ReleaseUID = ""
+		if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
+			t.Fatal(err)
+		}
+		f.step(t, shutdownBlocked)
+		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
+			t.Fatalf("accepted resumed record with empty ReleaseUID: %s", f.record(t).Operation.Message)
+		}
+	})
+}
+
+func TestFleetDeletionEnforcesIdleHelmStatusAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		helmStatus     string
+		omitPlanStatus bool
+	}{
+		{name: "uninstalling with applied planStatus", helmStatus: "uninstalling"},
+		{name: "uninstalling with omitted planStatus", helmStatus: "uninstalling", omitPlanStatus: true},
+		{name: "superseded", helmStatus: "superseded"},
+		{name: "uninstalled", helmStatus: "uninstalled"},
+		{name: "empty", helmStatus: ""},
+	} {
+		t.Run("preflight "+tc.name, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.helmStatus = tc.helmStatus
+			f.omitPlanStatus = tc.omitPlanStatus
+			f.submit(t)
+			f.step(t, shutdownBlocked)
+			obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+			if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 {
+				t.Fatalf("accepted non-idle Helm status %q during preflight: %s (err %v)", tc.helmStatus, f.record(t).Operation.Message, err)
+			}
+		})
 	}
-	secret.UID = "replacement"
-	if _, err := secrets.Update(t.Context(), secret, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
+
+	for _, status := range []string{"uninstalling", "superseded", ""} {
+		t.Run("before uninstall "+status, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.submit(t)
+			f.withdraw(t)
+			f.helmStatus = status
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatalf("uninstalled after Helm status became %q", status)
+			}
+		})
 	}
-	f.step(t, shutdownBlocked)
-	if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "Secret was replaced") {
-		t.Fatal("accepted another Helm installation with the same name and revision")
+
+	t.Run("failed helm status remains eligible", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.helmStatus = "failed"
+		f.submit(t)
+		f.withdraw(t)
+		f.step(t, deletionUninstalling)
+		if f.deletes != 1 {
+			t.Fatalf("Swiss DELETE called %d times for failed Helm release, want 1", f.deletes)
+		}
+	})
+}
+
+func TestFleetDeletionRechecksInstalledObjectsBeforeUninstall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*deletionFixture)
+	}{
+		{
+			name: "pvc in objects",
+			mutate: func(f *deletionFixture) {
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "qwen-data", "namespace": "models"}}}
+			},
+		},
+		{
+			name: "pvc hook in manifest summary",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaim"}
+			},
+		},
+		{
+			name: "typed pv list in manifest summary",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeList"}
+			},
+		},
+		{
+			name: "typed pvc list in objects",
+			mutate: func(f *deletionFixture) {
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaimList", "name": "qwen-data", "namespace": "models"}}}
+			},
+		},
+		{
+			name: "manifest summary unavailable before uninstall",
+			mutate: func(f *deletionFixture) {
+				f.omitManifestSummary = true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.submit(t)
+			f.withdraw(t)
+			tc.mutate(f)
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatal("uninstalled after the preflight became unsafe")
+			}
+		})
 	}
 }
 
-func TestFleetDeletionResumesOlderRecordWithoutHelmSecretUID(t *testing.T) {
-	f := newDeletionFixture(t)
-	f.submit(t)
-	f.withdraw(t)
-	record := f.record(t)
-	op := record.Operation.copy()
-	op.MemberStates[0].HelmSecretUID = ""
-	if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
+func (f *deletionFixture) removeRelease(t *testing.T) {
+	t.Helper()
+	f.exists = false
+	if err := f.dyn.Resource(shutdownModelRoutesGVR).Namespace(f.namespace).Delete(t.Context(), "qwen", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	f.step(t, deletionUninstalling)
-	if f.deletes != 1 || f.record(t).Operation.MemberStates[0].HelmSecretUID != "helm-uid" {
-		t.Fatal("older operation did not verify the release Secret before uninstall")
+	for _, name := range []string{"qwen", "qwen-cart"} {
+		if err := f.dyn.Resource(shutdownDeploymentsGVR).Namespace(f.namespace).Delete(t.Context(), name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func TestFleetDeletionRechecksInstalledManifestsBeforeUninstall(t *testing.T) {
-	f := newDeletionFixture(t)
-	f.submit(t)
-	f.withdraw(t)
-	f.storeRelease(t, "PersistentVolumeClaim")
-	f.step(t, shutdownBlocked)
-	if f.deletes != 0 {
-		t.Fatal("uninstalled after the preflight became unsafe")
+func TestFleetDeletionMissingRelease(t *testing.T) {
+	for _, when := range []string{"before submission", "after withdrawal"} {
+		t.Run(when, func(t *testing.T) {
+			f := newDeletionFixtureInNamespace(t, "qwen-dual")
+			if when == "before submission" {
+				f.removeRelease(t)
+				f.submit(t)
+				// Retry an operation that blocked in preparation on the previous version.
+				record := f.record(t)
+				f.s.blockFleetShutdown(t.Context(), record, record.Operation, errors.New("Swiss release identity or ownership no longer matches the Fleet member"))
+				f.submit(t)
+				f.withdraw(t)
+			} else {
+				f.submit(t)
+				f.withdraw(t)
+				f.removeRelease(t)
+			}
+			f.step(t, deletionUninstalling)
+			op := f.record(t).Operation
+			if op.Members[0].Phase != shutdownVerifying || op.MemberStates[0].MissingSince.IsZero() || !op.MemberStates[0].DeleteRequestedAt.IsZero() {
+				t.Fatalf("expected independent resource verification: %+v", op)
+			}
+			if err := f.dyn.Resource(shutdownPodsGVR).Namespace(f.namespace).Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			f.step(t, deletionNamespace)
+			f.step(t, deletionNamespace)
+			f.step(t, deletionFleet)
+			f.step(t, shutdownCompleted)
+			if f.deletes != 0 {
+				t.Fatal("sent DELETE for an absent release")
+			}
+			if _, err := f.dyn.Resource(fleetNamespacesGVR).Get(t.Context(), f.namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("namespace still present: %v", err)
+			}
+		})
+	}
+}
+
+func TestFleetDeletionMissingReleaseOwnership(t *testing.T) {
+	for _, kind := range []string{"unmanaged", "uid", "claim", "manager", "replacement", "route", "record", "incomplete status"} {
+		t.Run(kind, func(t *testing.T) {
+			ns := "qwen-dual"
+			if kind == "unmanaged" {
+				ns = "models"
+			}
+			f := newDeletionFixtureInNamespace(t, ns)
+			if kind == "route" {
+				f.exists = false
+			} else {
+				f.removeRelease(t)
+			}
+			f.submit(t)
+			if kind == "incomplete status" {
+				f.omitExists = true
+			} else if kind != "unmanaged" && kind != "record" {
+				f.withdraw(t)
+			}
+			switch kind {
+			case "uid", "claim", "manager":
+				namespaces := f.dyn.Resource(fleetNamespacesGVR)
+				obj, err := namespaces.Get(t.Context(), ns, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch kind {
+				case "uid":
+					obj.SetUID("recreated")
+				case "claim":
+					obj.SetAnnotations(nil)
+				case "manager":
+					obj.SetLabels(nil)
+				}
+				if _, err = namespaces.Update(t.Context(), obj, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "replacement":
+				f.exists = true
+			case "record":
+				record := f.record(t)
+				op := record.Operation
+				op.Members[0].Name = "other"
+				if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatal("uninstalled without verified identity")
+			}
+		})
 	}
 }

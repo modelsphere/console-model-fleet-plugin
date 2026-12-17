@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -102,7 +103,7 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 	switch op.Phase {
 	case shutdownPending:
 		for i := range op.Members {
-			if err := prepareFleetDeletionMember(ctx, client, &op, i); err != nil {
+			if err := prepareFleetDeletionMember(ctx, client, obj, &op, i); err != nil {
 				op.Members[i].Phase, op.Members[i].Error = shutdownBlocked, err.Error()
 				fail(err)
 				return
@@ -148,7 +149,7 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 			return
 		}
 		for i := range op.Members {
-			done, err := s.deleteFleetMember(ctx, record, client, kube, &op, i)
+			done, err := s.deleteFleetMember(ctx, record, client, kube, obj, &op, i)
 			if err != nil {
 				op.Members[i].Phase, op.Members[i].Error = shutdownBlocked, err.Error()
 				fail(err)
@@ -217,28 +218,62 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 	s.saveFleetShutdown(ctx, record, op)
 }
 
-func fleetDeletionReleasePath(member fleetMemberInput) string {
-	return "releases/" + url.PathEscape(member.Namespace) + "/" + url.PathEscape(member.Release)
+// An out-of-band uninstall has no Fleet DELETE receipt. Recheck ownership
+// on each pass, and never uninstall a replacement that appears in this slot.
+func verifyMissingMember(ctx context.Context, kube *cluster.Kube, fleet *unstructured.Unstructured, member fleetMemberInput, state *fleetShutdownMemberState, status fleetShutdownStatus) error {
+	record := fleetCreationRecord(fleet)
+	if record == nil || record.ManagedNamespaceUID == "" || record.NamespaceClaim == "" ||
+		member.Namespace != fleet.GetName() || !slices.Contains(record.Request.Members, member) ||
+		status.External || status.EditedInPlace || status.pending() || status.Warning != "" {
+		return errors.New("cannot verify missing release against the Fleet creation record and Swiss status")
+	}
+	ns, err := kube.Dynamic().Resource(fleetNamespacesGVR).Get(ctx, member.Namespace, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("verify missing member namespace: %w", err)
+	}
+	if string(ns.GetUID()) != record.ManagedNamespaceUID || ns.GetLabels()[managedByLabel] != namespaceManager ||
+		ns.GetAnnotations()[namespaceClaimAnnotation] != record.NamespaceClaim {
+		return errors.New("missing member namespace identity or ownership changed")
+	}
+	if state.MissingSince.IsZero() {
+		state.MissingSince = time.Now().UTC()
+	}
+	if len(state.DeleteSelectors) == 0 {
+		// No Plan remains to tell us the engine or CART name override.
+		state.DeleteSelectors = []string{"app=" + member.Release + "-vllm", "app=" + member.Release + "-sglang", "app.kubernetes.io/instance=" + member.Release}
+	}
+	return nil
 }
 
-func prepareFleetDeletionMember(ctx context.Context, c *fleetShutdownSwiss, op *fleetShutdownOperation, i int) error {
+func (s fleetShutdownStatus) deletionIdleHelmStatus() bool {
+	return s.HelmStatus == "deployed" || s.HelmStatus == "failed"
+}
+
+func prepareFleetDeletionMember(ctx context.Context, c *fleetShutdownSwiss, fleet *unstructured.Unstructured, op *fleetShutdownOperation, i int) error {
 	member, state := &op.Members[i], &op.MemberStates[i]
-	observation, err := c.observe(ctx, member.fleetMemberInput, state.Route, op.Model)
+	status, err := c.memberStatus(ctx, member.fleetMemberInput)
 	if err != nil {
 		return err
 	}
-	status := observation.Status
-	if status.pending() || status.phase() == "uninstalling" || (status.Backend == "llmsvc" && (status.UID == "" || !status.applied())) {
-		return errors.New("deletion requires an idle, managed SGLang or vLLM member with a verified release")
+	if !status.Exists {
+		return verifyMissingMember(ctx, c.kube, fleet, member.fleetMemberInput, state, status)
+	}
+	if !state.MissingSince.IsZero() {
+		return errors.New("member release reappeared during deletion")
+	}
+	observation, err := c.observeRelease(ctx, member.fleetMemberInput, state.Route, op.Model, status)
+	if err != nil {
+		return err
+	}
+	if status.pending() || status.phase() == "uninstalling" || !status.deletionIdleHelmStatus() || strings.TrimSpace(status.UID) == "" || (status.Backend == "llmsvc" && !status.applied()) {
+		return errors.New("deletion requires an idle, managed SGLang or vLLM member with a verified release identity")
 	}
 	if observation.Engine.Message != "" || observation.Cart.Message != "" {
 		return errors.New("member workloads could not be verified")
 	}
-	secretUID, err := checkFleetDeletionObjects(ctx, c, member.fleetMemberInput, observation)
-	if err != nil {
+	if err := checkFleetDeletionObjects(observation); err != nil {
 		return err
 	}
-	state.HelmSecretUID = secretUID
 	state.ReleaseUID, state.RouteUID, state.Backend = status.UID, observation.RouteUID, status.Backend
 	state.StartRevision, state.StartPlan = status.Revision, observation.Plan.Hash
 	chart, _ := observation.Plan.Chart["name"].(string)
@@ -252,41 +287,67 @@ func prepareFleetDeletionMember(ctx context.Context, c *fleetShutdownSwiss, op *
 	return nil
 }
 
-func checkFleetDeletionObjects(ctx context.Context, c *fleetShutdownSwiss, member fleetMemberInput, observation *fleetShutdownObservation) (string, error) {
+func checkFleetDeletionObjects(observation *fleetShutdownObservation) error {
 	for _, object := range observation.Objects {
 		if object.Error != "" {
-			return "", errors.New("could not verify all member release objects")
+			return errors.New("could not verify all member release objects")
 		}
-		switch object.Ref.Kind {
-		case "PersistentVolume", "PersistentVolumeClaim", "Namespace":
-			return "", fmt.Errorf("member release manages %s; automatic deletion would risk stored data or shared resources", object.Ref.Kind)
+		if err := rejectProtectedDeletionKind(object.Ref.Kind); err != nil {
+			return err
 		}
 	}
-	read, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	return c.kube.CheckFleetHelmRelease(read, member.Namespace, member.Release, observation.Status.Revision)
+	summary := observation.ManifestSummary
+	if summary == nil || !summary.Complete || !summary.IncludesHooks {
+		return errors.New("Swiss did not return a complete installed manifest and hook summary; cannot verify storage safety before deletion")
+	}
+	if summary.Error != "" || len(summary.Kinds) == 0 {
+		return errors.New("could not verify all member release manifests and hooks")
+	}
+	for _, rawKind := range summary.Kinds {
+		if err := rejectProtectedDeletionKind(rawKind); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRecord, c *fleetShutdownSwiss, kube *cluster.Kube, op *fleetShutdownOperation, i int) (bool, error) {
+func rejectProtectedDeletionKind(rawKind string) error {
+	kind := strings.TrimSpace(rawKind)
+	if kind == "" {
+		return errors.New("could not verify all member release manifests and hooks")
+	}
+	itemKind := strings.TrimSuffix(kind, "List")
+	switch itemKind {
+	case "PersistentVolume", "PersistentVolumeClaim", "Namespace":
+		return fmt.Errorf("member release manages %s; automatic deletion would risk stored data or shared resources", itemKind)
+	case "":
+		return errors.New("member release contains an unexpanded List resource; cannot verify storage safety before deletion")
+	default:
+		return nil
+	}
+}
+
+func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRecord, c *fleetShutdownSwiss, kube *cluster.Kube, fleet *unstructured.Unstructured, op *fleetShutdownOperation, i int) (bool, error) {
 	member, state := &op.Members[i], &op.MemberStates[i]
-	path := fleetDeletionReleasePath(member.fleetMemberInput)
-	var status fleetShutdownStatus
-	if err := c.call(ctx, path+"/status", url.Values{"includeCart": {"true"}}, nil, &status, 20*time.Second); err != nil {
+	path := fleetReleasePath(member.fleetMemberInput)
+	status, err := c.memberStatus(ctx, member.fleetMemberInput)
+	if err != nil {
 		return false, err
 	}
-	if status.Release != member.Release || status.Namespace != member.Namespace {
-		return false, errors.New("Swiss returned another member's status")
-	}
 	if !status.Exists {
-		if state.DeleteRequestedAt.IsZero() {
-			return false, errors.New("member disappeared before its uninstall was recorded")
+		since := state.DeleteRequestedAt
+		if since.IsZero() {
+			if err := verifyMissingMember(ctx, kube, fleet, member.fleetMemberInput, state, status); err != nil {
+				return false, err
+			}
+			since = state.MissingSince
 		}
 		gone, err := fleetDeletionResourcesGone(ctx, kube, *state, member.Namespace)
 		if err != nil {
 			return false, err
 		}
 		if !gone {
-			if time.Since(state.DeleteRequestedAt) > 15*time.Minute {
+			if time.Since(since) > 15*time.Minute {
 				return false, errors.New("member resources remain after uninstall; inspect them and continue deletion")
 			}
 			member.Phase = shutdownVerifying
@@ -296,10 +357,10 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 		member.Phase, member.Error = shutdownStopped, ""
 		return true, nil
 	}
-	if status.UID != state.ReleaseUID || status.Backend != state.Backend || status.External || status.EditedInPlace {
+	if !state.MissingSince.IsZero() || strings.TrimSpace(state.ReleaseUID) == "" || strings.TrimSpace(status.UID) == "" || status.UID != state.ReleaseUID || status.Backend != state.Backend || status.External || status.EditedInPlace {
 		return false, errors.New("member release identity or revision changed since deletion was checked")
 	}
-	if status.phase() == "uninstalling" {
+	if status.phase() == "uninstalling" || status.HelmStatus == "uninstalling" {
 		if state.DeleteRequestedAt.IsZero() {
 			return false, errors.New("member uninstall was started outside this deletion")
 		}
@@ -317,7 +378,7 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 		}
 		return false, nil
 	}
-	if status.pending() {
+	if status.pending() || !status.deletionIdleHelmStatus() {
 		return false, errors.New("member has an unfinished deployment operation")
 	}
 	observation, err := c.observe(ctx, member.fleetMemberInput, state.Route, op.Model)
@@ -325,10 +386,11 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 		return false, err
 	}
 	if observation.Status.Backend != state.Backend || observation.Status.pending() || observation.Status.phase() == "uninstalling" ||
+		!observation.Status.deletionIdleHelmStatus() ||
 		(observation.Status.Backend == "llmsvc" && !observation.Status.applied()) {
 		return false, errors.New("member deployment changed or is no longer idle before uninstall")
 	}
-	if observation.Plan.Hash != state.StartPlan || observation.RouteUID != state.RouteUID || observation.Status.Revision != state.StartRevision || observation.Status.UID != state.ReleaseUID {
+	if observation.Plan.Hash != state.StartPlan || observation.RouteUID != state.RouteUID || observation.Status.Revision != state.StartRevision || strings.TrimSpace(observation.Status.UID) == "" || observation.Status.UID != state.ReleaseUID {
 		return false, errors.New("member Plan, route or release changed before uninstall")
 	}
 	current, err := currentShutdownFleet(ctx, kube, *op)
@@ -341,12 +403,8 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 	if err := checkShutdownRouteSharing(ctx, kube, *op); err != nil {
 		return false, err
 	}
-	secretUID, err := checkFleetDeletionObjects(ctx, c, member.fleetMemberInput, observation)
-	if err != nil {
+	if err := checkFleetDeletionObjects(observation); err != nil {
 		return false, err
-	}
-	if state.HelmSecretUID != "" && state.HelmSecretUID != secretUID {
-		return false, errors.New("member Helm release Secret was replaced before uninstall")
 	}
 	if creation := fleetCreationRecord(current); state.DeleteRequestedAt.IsZero() && creation != nil && creation.ManagedNamespaceUID != "" && member.Namespace == current.GetName() {
 		lease, err := captureFleetCartLease(ctx, kube, observation.Cart.deployment)
@@ -355,7 +413,6 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 		}
 		state.CartLease = lease
 	}
-	state.HelmSecretUID = secretUID
 	state.DeleteRequestedAt, state.Retry = time.Now().UTC(), false
 	member.Phase = deletionUninstalling
 	saved := s.saveFleetShutdown(ctx, record, *op)

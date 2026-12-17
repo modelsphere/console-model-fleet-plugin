@@ -82,14 +82,22 @@ func (s fleetShutdownStatus) applied() bool {
 	return s.Backend == "helm" && s.HelmStatus == "deployed" && (s.phase() == "" || s.phase() == "applied")
 }
 
+type fleetSwissManifestSummary struct {
+	Complete      bool     `json:"complete"`
+	IncludesHooks bool     `json:"includesHooks"`
+	Kinds         []string `json:"kinds,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
 type fleetShutdownObservation struct {
-	Status     fleetShutdownStatus
-	Plan       fleetShutdownPlan
-	RouteUID   string
-	RouteReady bool
-	Objects    []fleetSwissObject
-	Engine     fleetShutdownWorkload
-	Cart       fleetShutdownWorkload
+	Status          fleetShutdownStatus
+	Plan            fleetShutdownPlan
+	RouteUID        string
+	RouteReady      bool
+	Objects         []fleetSwissObject
+	ManifestSummary *fleetSwissManifestSummary
+	Engine          fleetShutdownWorkload
+	Cart            fleetShutdownWorkload
 }
 
 type fleetShutdownDiff struct {
@@ -196,15 +204,40 @@ func (c *fleetShutdownSwiss) callMethod(ctx context.Context, method, path string
 	return nil
 }
 
+func fleetReleasePath(member fleetMemberInput) string {
+	return "releases/" + url.PathEscape(member.Namespace) + "/" + url.PathEscape(member.Release)
+}
+
+func (c *fleetShutdownSwiss) memberStatus(ctx context.Context, member fleetMemberInput) (fleetShutdownStatus, error) {
+	var response struct {
+		fleetShutdownStatus
+		Exists *bool `json:"exists"`
+	}
+	if err := c.call(ctx, fleetReleasePath(member)+"/status", url.Values{"includeCart": {"true"}}, nil, &response, 20*time.Second); err != nil {
+		return fleetShutdownStatus{}, err
+	}
+	status := response.fleetShutdownStatus
+	if response.Exists == nil || status.Release != member.Release || status.Namespace != member.Namespace {
+		return fleetShutdownStatus{}, errors.New("Swiss returned incomplete or mismatched member status")
+	}
+	status.Exists = *response.Exists
+	return status, nil
+}
+
 func (c *fleetShutdownSwiss) observe(ctx context.Context, member fleetMemberInput, expectedRoute, modelName string) (*fleetShutdownObservation, error) {
-	path := "releases/" + url.PathEscape(member.Namespace) + "/" + url.PathEscape(member.Release)
-	observation := &fleetShutdownObservation{}
-	status, plan := &observation.Status, &observation.Plan
-	if err := c.call(ctx, path+"/status", url.Values{"includeCart": {"true"}}, nil, status, 20*time.Second); err != nil {
+	status, err := c.memberStatus(ctx, member)
+	if err != nil {
 		return nil, err
 	}
+	return c.observeRelease(ctx, member, expectedRoute, modelName, status)
+}
+
+func (c *fleetShutdownSwiss) observeRelease(ctx context.Context, member fleetMemberInput, expectedRoute, modelName string, status fleetShutdownStatus) (*fleetShutdownObservation, error) {
+	path := fleetReleasePath(member)
+	observation := &fleetShutdownObservation{Status: status}
+	plan := &observation.Plan
 	if !status.Exists || status.Revision <= 0 || status.External || status.EditedInPlace ||
-		status.Release != member.Release || status.Namespace != member.Namespace || status.Model != modelName ||
+		status.Model != modelName ||
 		status.Backend != "helm" && status.Backend != "llmsvc" {
 		return nil, errors.New("Swiss release identity or ownership no longer matches the Fleet member")
 	}
@@ -231,12 +264,14 @@ func (c *fleetShutdownSwiss) observe(ctx context.Context, member fleetMemberInpu
 	observation.Cart = c.workload(read, member, cartSelector, fleetValue(values, "cart", "enabled") == true, status.podCount(true))
 	cancel()
 	var objects struct {
-		Objects []fleetSwissObject `json:"objects"`
+		Objects         []fleetSwissObject         `json:"objects"`
+		ManifestSummary *fleetSwissManifestSummary `json:"manifestSummary"`
 	}
 	if err := c.call(ctx, path+"/objects", nil, nil, &objects, 20*time.Second); err != nil {
 		return observation, err
 	}
 	observation.Objects = objects.Objects
+	observation.ManifestSummary = objects.ManifestSummary
 	route, err := resolveFleetRoute(objects.Objects, status.Route)
 	if err != nil {
 		return observation, err
