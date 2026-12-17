@@ -30,10 +30,15 @@ describe("Override YAML in the form", () => {
 describe("YAML textarea", () => {
   it("draws the text highlighted under a transparent textarea holding it", async () => {
     const { YamlTextarea } = await import("./YamlTextarea");
-    const html = renderToStaticMarkup(<YamlTextarea aria-label="final" value={"# chart\nreplicaCount: 2\n"} onChange={() => {}} />);
+    const html = renderToStaticMarkup(<YamlTextarea aria-label="final" value={'# chart\nreplicaCount: 2\nenabled: true\nenv:\n  - name: "MODE"\n'} onChange={() => {}} />);
     expect(html).toMatch(/<textarea[^>]*>[\s\S]*replicaCount: 2[\s\S]*<\/textarea>/);
+    expect(html).toMatch(/<textarea[^>]*style="[^"]*color:transparent;[^"]*caret-color:var\(--code-fg\)/);
     expect(html).toContain('style="color:var(--code-comment)"># chart</span>');
     expect(html).toContain('style="color:var(--code-key)">replicaCount</span>');
+    expect(html).toContain('style="color:var(--code-number)">2</span>');
+    expect(html).toContain('style="color:var(--code-keyword)">true</span>');
+    expect(html).toContain('style="color:var(--code-key)">name</span>');
+    expect(html).toContain('style="color:var(--code-string)">&quot;MODE&quot;</span>');
   });
 });
 

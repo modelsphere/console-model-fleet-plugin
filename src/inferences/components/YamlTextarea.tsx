@@ -1,18 +1,25 @@
-import { memo, useImperativeHandle, useRef } from "react";
+import { memo, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { cn, highlightLine } from "@modelsphere/ui";
 import { flashYamlLine } from "./yamlNavigation";
 
-const CODE = { fontSize: "var(--code-font-size)", lineHeight: "var(--code-line-height)" };
+// Keep both layers aligned even if the Console host did not generate the
+// plugin's Tailwind utilities. A single missing padding rule offsets the caret.
+const CODE: CSSProperties = {
+  fontFamily: "var(--font-code, monospace)",
+  fontSize: "var(--code-font-size, 13px)",
+  lineHeight: "var(--code-line-height, 20px)",
+  whiteSpace: "pre",
+  boxSizing: "border-box",
+  padding: "8px 12px",
+};
 
 export interface YamlTextareaHandle {
   // Selects a 0-based line and scrolls it a third of the way down.
   jumpTo: (line: number, select?: boolean) => void;
 }
 
-// A YAML textarea, highlighted as CodeBlock draws: the text is drawn under a
-// transparent textarea of the same font and padding, its scroll following the
-// textarea's. The extra bottom and right room lets it scroll as far as the
-// textarea does beside its scrollbars.
+// Only the native textarea scrolls. Move the syntax layer by the exact same
+// amount, without a second scroll range that could clamp at a different end.
 export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria }: {
   value: string;
   onChange?: (value: string) => void;
@@ -21,13 +28,19 @@ export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria
   "aria-label"?: string;
   ref?: React.Ref<YamlTextareaHandle>;
 }) {
-  const under = useRef<HTMLPreElement>(null);
+  const linesRef = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  function alignHighlight() {
+    const ta = area.current;
+    if (!ta || !linesRef.current) return;
+    linesRef.current.style.transform = `translate(${-ta.scrollLeft}px, ${-ta.scrollTop}px)`;
+  }
+  useLayoutEffect(alignHighlight, [value]);
   useImperativeHandle(ref, () => ({
     jumpTo(line, select = true) {
       // The layer under the text has a row per line, so its offset is the line's.
       const ta = area.current;
-      const row = under.current?.firstElementChild?.children[line] as HTMLElement | undefined;
+      const row = linesRef.current?.children[line] as HTMLElement | undefined;
       if (!ta || !row) return;
       if (select) {
         const lines = ta.value.split("\n");
@@ -39,15 +52,16 @@ export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria
         flashYamlLine(row);
       }
       ta.scrollTop = Math.max(0, row.offsetTop - ta.clientHeight / 3);
+      alignHighlight();
     },
   }), []);
   return (
     <div
       className={cn("relative overflow-hidden rounded-md border border-input font-code", invalid && "border-destructive", className)}
-      style={{ background: "var(--code-bg)", color: "var(--code-fg)", ...CODE }}
+      style={{ background: "var(--code-bg)", color: "var(--code-fg)" }}
     >
-      <pre ref={under} aria-hidden className="pointer-events-none absolute inset-0 m-0 overflow-hidden font-code" style={CODE}>
-        <div className="w-max min-w-full px-3 pt-2 pr-8 pb-8 whitespace-pre">
+      <pre aria-hidden className="pointer-events-none absolute inset-0 m-0 font-code" style={{ overflow: "clip" }}>
+        <div ref={linesRef} style={{ ...CODE, width: "max-content", minWidth: "100%" }}>
           {value.split("\n").map((line, i) => (
             <Line key={i} text={line} />
           ))}
@@ -60,15 +74,19 @@ export function YamlTextarea({ value, onChange, invalid, className, ref, ...aria
         value={value}
         readOnly={!onChange}
         onChange={(e) => onChange?.(e.target.value)}
-        onScroll={(e) => {
-          if (!under.current) return;
-          under.current.scrollTop = e.currentTarget.scrollTop;
-          under.current.scrollLeft = e.currentTarget.scrollLeft;
-        }}
+        onScroll={alignHighlight}
         spellCheck={false}
         wrap="off"
-        className="absolute inset-0 m-0 size-full resize-none overflow-auto bg-transparent px-3 py-2 font-code whitespace-pre text-transparent outline-none selection:bg-primary/25"
-        style={{ ...CODE, caretColor: "var(--code-fg)" }}
+        className="absolute inset-0 m-0 size-full resize-none overflow-auto font-code outline-none selection:bg-primary/25"
+        style={{
+          ...CODE,
+          background: "transparent",
+          color: "transparent",
+          WebkitTextFillColor: "transparent",
+          caretColor: "var(--code-fg)",
+          overscrollBehavior: "none",
+          overflowAnchor: "none",
+        }}
       />
     </div>
   );

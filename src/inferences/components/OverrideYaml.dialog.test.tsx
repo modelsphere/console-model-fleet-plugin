@@ -4,6 +4,39 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { setLocale } from "../test-support/i18n";
 import { OverrideYamlButton } from "./OverrideYaml";
+import { YamlTextarea } from "./YamlTextarea";
+
+it("keeps the YAML highlight aligned at the end of both axes without a second scrolling layer", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const onChange = vi.fn();
+  const value = Array.from({ length: 100 }, (_, i) => `key${i}: ${"x".repeat(80)}\n`).join("");
+  try {
+    await act(async () => root.render(<YamlTextarea value={value} onChange={onChange} />));
+    const ta = container.querySelector("textarea")!;
+    const pre = container.querySelector("pre")!;
+    const lines = pre.firstElementChild as HTMLElement;
+    expect(ta.style.color).toBe("transparent");
+    expect(ta.style.padding).toBe(lines.style.padding);
+    expect(lines.children.length).toBe(101);
+    for (const top of [100, 1727, 1727, 1727, 8]) {
+      ta.scrollTop = top;
+      ta.scrollLeft = 37;
+      ta.dispatchEvent(new Event("scroll"));
+      expect(lines.style.transform).toBe(`translate(-37px, -${top}px)`);
+      expect([pre.scrollLeft, pre.scrollTop]).toEqual([0, 0]);
+      expect(ta.scrollTop).toBe(top);
+    }
+    ta.scrollLeft = ta.scrollTop = 0;
+    await act(async () => root.render(<YamlTextarea value="short: true" onChange={onChange} />));
+    expect(lines.style.transform).toBe("translate(0px, 0px)");
+    expect(onChange).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 it("opens final values read-only and requires advanced editing on every open", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
