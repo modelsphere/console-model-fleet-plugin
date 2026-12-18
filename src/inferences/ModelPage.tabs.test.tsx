@@ -27,7 +27,7 @@ const variant: ModelVariant = {
   digest: "sha256:1234",
   engine: "vllm",
   chart: { name: "vllm", version: "1.0.0" },
-  requires: { gpus: 1 },
+  requires: { gpus: 1, topology: "single-node" },
   default: true,
 };
 const model: CatalogModel = {
@@ -50,7 +50,7 @@ const detail: ModelResponse = {
   schema: "v2",
   localPath: "/weights/qwen",
   model,
-  variant: { ...variant, servedName: "qwen-inference" },
+  variant: { ...variant, servedName: "qwen-inference", image: { repository: "vllm", tag: "v0.31.0" } },
 };
 const backend = { name: "tuning-api", prefix: "/api/tuning" };
 const enabled: Capabilities = { "tuning-api": { configured: true, canRead: true, canWrite: false } };
@@ -201,7 +201,9 @@ describe("model catalog resource actions", () => {
     expect(footer).toContain("justify-end");
     expect(footer).toContain("Start recipe task");
     expect(footer).toContain("Set as baseline");
-    expect(page.match(/<header\b[^>]*>[\s\S]*?<\/header>/g)?.join()).not.toMatch(/Start recipe task|Set as baseline/);
+    const headings = page.match(/<header\b[^>]*>[\s\S]*?<\/header>/)?.[0];
+    expect(headings).toContain("recipe-a");
+    expect(headings).not.toMatch(/Start recipe task|Set as baseline/);
     expect(ModelAction.mock.lastCall?.[0]).toMatchObject({
       resourceKey: modelKey, resource: { catalog, model, schema: "v2", localPath: "/weights/qwen", servedName: "qwen-inference" },
     });
@@ -216,34 +218,90 @@ describe("model catalog resource actions", () => {
   });
 });
 
+it("places the pinned recipe's compact summary between its parameters and build information", () => {
+  const tuning = registerPlugin("tuning", backend);
+  const Metrics = vi.fn((_props: ResourcePresentationProps) => <span>194,032 tok/min</span>);
+  tuning.sdk.registerPluginComponent("tuning", "Metrics", Metrics);
+  tuning.sdk.registerPresentationExtension("tuning", {
+    id: "results", resourceType: "catalog-variant", placement: "collection.card.summary",
+    key: "measurements", component: "Metrics", authKey: "tuning.tasks.view",
+  });
+  tuning.finish();
+  const denied = render(detailPath, enabled);
+  expect(denied).not.toContain("194,032 tok/min");
+  expect(denied).toContain("Chart vllm 1.0.0");
+  expect(denied).not.toMatch(/暂无调优信息|fleet-recipe-results/);
+  auth.permissions = ["tuning.tasks.view"];
+  const page = render(detailPath, enabled);
+  expect(page).toContain("单节点");
+  expect(page).toContain("镜像 v0.31.0");
+  expect(page).toContain("Chart vllm 1.0.0");
+  expect(page).toMatch(/fleet-recipe-facts[\s\S]*194,032 tok\/min[\s\S]*fleet-recipe-build[\s\S]*fleet-recipe-bottom/);
+  expect(page).toContain("<span>194,032 tok/min</span>");
+  expect(Metrics.mock.lastCall?.[0]).toMatchObject({ resource: { compact: true, variant, catalog } });
+  Metrics.mockImplementation(() => <></>);
+  expect(render(detailPath, enabled)).not.toMatch(/暂无调优信息|fleet-recipe-results/);
+});
 
-it("shows the recorded comparison and report for every optimized recipe", () => {
+it("keeps a compact card per recipe and defers descriptions and raw configuration to the dialog", () => {
+  const before = detail.variant;
   const variants = model.variants;
+  const first = { ...variant, description: "Full recipe notes" };
+  const second = { ...variant, id: "recipe-b", default: false };
+  model.variants = [second, first];
+  detail.variant = { ...before, ...first, values: { model: { contextLength: 18432 }, extraArgs: ["--dtype=bfloat16", "--tp=1"] } };
+  try {
+    const page = render(detailPath + "&variant=recipe-b");
+    const cards = page.match(/<li\b[^>]*data-variant-id[^>]*>[\s\S]*?<\/li>/g) ?? [];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toContain('data-variant-id="recipe-a"');
+    expect(cards[0]).toContain('aria-haspopup="dialog"');
+    expect(cards[0]).toContain("fleet-recipe-card");
+    expect(cards[0]).toContain("运行参数");
+    expect(cards[0]).toContain("TP1 · BF16");
+    expect(cards[0]).toContain("18,432<small> tokens</small>");
+    const columns = cards[0]?.match(/<dl>.*?<\/dl>/g) ?? [];
+    expect(columns).toHaveLength(3);
+    for (const column of columns) expect(column.match(/<dt /g)).toHaveLength(2);
+    expect(columns[0]).toMatch(/硬件.*并行/);
+    expect(columns[1]).toMatch(/上下文上限.*最大序列数/);
+    expect(columns[2]).toMatch(/部署拓扑.*单节点.*显存上限/);
+    expect(cards[0]).not.toContain("aria-current");
+    expect(cards[1]).toContain('aria-current="true"');
+    expect(cards[1]).toMatch(/class="fleet-recipe-loading"><[^>]*role="status"[^>]*animate-spin/);
+    expect(cards[1]).not.toContain('data-slot="skeleton"');
+    expect(page).not.toMatch(/Full recipe notes|<pre\b|<table\b/);
+    expect(page).toContain("对比配方");
+    expect(page.indexOf("对比配方")).toBeLessThan(page.indexOf("fleet-recipe-list"));
+  } finally {
+    model.variants = variants;
+    detail.variant = before;
+  }
+});
+
+
+it("leaves catalog results to the summary extension even when the catalog includes measurements", () => {
+  const plugin = registerPlugin("details");
+  const Summary = vi.fn((_props: ResourcePresentationProps) => <span>Extension summary</span>);
+  plugin.sdk.registerPluginComponent("details", "Summary", Summary);
+  plugin.sdk.registerPresentationExtension("details", {
+    id: "summary", key: "summary", resourceType: "catalog-variant", placement: "collection.card.summary", component: "Summary",
+  });
+  plugin.finish();
   const tuning = model.tuning;
   const site = index.site;
   index.site = "https://reports.example/";
-  const faster = { ...variant, id: "optimized-fast", default: false };
-  const longer = { ...variant, id: "optimized-long", default: false };
-  model.variants = [variant, faster, longer];
-  model.tuning = [
-    { baseline: { id: variant.id, version: variant.version }, optimized: { id: faster.id, version: faster.version }, uplift: 20, report: "fast.html" },
-    { baseline: { id: variant.id, version: variant.version }, optimized: { id: longer.id, version: longer.version }, uplift: -5, report: "long.html" },
-  ];
+  model.tuning = [{ baseline: variant, optimized: variant, uplift: 20, report: "report.html" }];
   try {
     const html = render(detailPath);
-    const fastCard = html.slice(html.indexOf('data-variant-id="optimized-fast"'), html.indexOf('data-variant-id="optimized-long"'));
-    const longCard = html.slice(html.indexOf('data-variant-id="optimized-long"'));
-    expect(fastCard).toContain("+20%");
-    expect(fastCard).toContain("https://reports.example/models/qwen/fast.html");
-    expect(longCard).toContain("-5%");
-    expect(longCard).toContain("https://reports.example/models/qwen/long.html");
+    expect(html).toContain("Extension summary");
+    expect(html).not.toMatch(/调优报告|对比基线|\+20%/);
+    expect(Summary.mock.lastCall?.[0]).toMatchObject({ resource: { site: index.site, model, variant, compact: true } });
   } finally {
-    model.variants = variants;
     model.tuning = tuning;
     index.site = site;
   }
 });
-
 
 it.each([403, 500])("keeps model navigation visible after an HTTP %s failure", (status) => {
   const html = render(detailPath, {}, new ApiError("backend failure", status));

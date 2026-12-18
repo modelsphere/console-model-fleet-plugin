@@ -23,19 +23,21 @@ import {
   TabsContent,
   cn,
 } from "@modelsphere/ui";
-import { MoreHorizontal, TriangleAlert } from "lucide-react";
+import { ChevronRight, Layers, MoreHorizontal, TriangleAlert } from "lucide-react";
 import type { CatalogModelResource, CatalogVariantResource } from "@modelsphere/plugin-sdk";
 import { useResourcePresentations } from "@inferences/extensions/surface";
 import { usePermissions, useModulePath } from "@modelsphere/plugin-sdk";
-import { api, ApiError, type GPUSpec, type ModelVariant, type Node } from "@swiss/lib/api";
-import { comparison, httpLink, reportLink, sharedVersion, variantKind, type Kind } from "@swiss/lib/catalog";
-import { gpuModels, vendorLabel } from "@swiss/lib/gpu";
+import { api, ApiError, type GPUSpec, type Node } from "@swiss/lib/api";
+import { httpLink, sharedVersion } from "@swiss/lib/catalog";
+import { RecipeDetails, RecipeSummaryExtensions, RecipeParameters, RecipeCompare, RecipeBuild, useRecipes, type Recipe } from "./components/RecipeSummary";
+import { allDeploymentsQuery } from "./dashboard-api";
 import { useCatalogChoice } from "@swiss/components/CatalogChoice";
-import { TuningBadge } from "./components/TuningBadge";
 import { useT } from "@inferences/i18n";
 import { catalogPath, fitness } from "@inferences/catalog-lib";
 import { buildFleetCreatePath } from "./path";
-import { metadataFile } from "@inferences/catalog-write-api";
+import { parse } from "yaml";
+import { recipeOrigin } from "./recipe-summary";
+import { metadataFile, readFile } from "@inferences/catalog-write-api";
 import { FileSheet, type FileTarget } from "@inferences/components/FileSheet";
 import { useCatalogWrite } from "@inferences/components/useCatalogWrite";
 import { VariantEditSheet, type VariantEdit } from "@inferences/components/VariantEditSheet";
@@ -57,6 +59,10 @@ export function ModelPage() {
     queryFn: () => api.model(name, { catalog: choice.selected }),
     enabled: !!choice.selected,
   });
+  const deployments = useQuery({
+    ...allDeploymentsQuery, enabled: !!model.data && hasPermission("inference-fleets.view"), retry: false, staleTime: 30000,
+  });
+  const recipes = useRecipes(choice.selected, model.data, hasPermission("inference-fleets.view") ? deployments.data?.deployments : undefined);
   const modelResource: CatalogModelResource | undefined = model.data && !model.error && !choice.isPending ? {
     catalog: choice.selected,
     model: model.data.model,
@@ -80,7 +86,7 @@ export function ModelPage() {
     .sort((a, b) => a.order - b.order || a.value.localeCompare(b.value));
   const requestedTab = params.get("tab");
   const requestedVariant = params.get("variant");
-  const variantRef = useRef<HTMLDivElement>(null);
+  const variantRef = useRef<HTMLLIElement>(null);
   const tab = requestedTab === "info" ? "info" : extensionTabs.find(({ value }) => value === requestedTab)?.value ?? "variants";
   const index = useQuery({ queryKey: ["catalog", choice.selected], queryFn: () => api.catalog(choice.selected), enabled: !!choice.selected });
   const nodes = useQuery({ queryKey: ["nodes"], queryFn: api.nodes, retry: false });
@@ -89,11 +95,11 @@ export function ModelPage() {
     const card = variantRef.current;
     if (tab !== "variants" || !card || choice.isPending) return;
     const frame = requestAnimationFrame(() => {
-      card.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      card.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       card.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [tab, requestedVariant, choice.isPending, choice.selected, name, model.data, nodes.data, gpus]);
+  }, [tab, requestedVariant, choice.isPending, choice.selected, name, model.data]);
   const cluster = useQuery({ queryKey: ["cluster"], queryFn: api.cluster });
   const onDeploy = hasPermission("inference-fleets.create") && cluster.data?.allowDeploy
     ? (params: { model: string; catalog: string; variant?: string }) => navigate(buildFleetCreatePath(params), {
@@ -101,6 +107,16 @@ export function ModelPage() {
     }) : undefined;
   const w = useCatalogWrite(choice.selected);
   const writable = w.editable;
+  const metadata = useQuery({
+    queryKey: ["model", choice.selected, name, "origins", model.data?.ref],
+    enabled: writable && model.data?.schema === "v2",
+    queryFn: async () => {
+      const file = await readFile(choice.selected, metadataFile(name));
+      return parse(file.text, { maxAliasCount: 50 }) as unknown;
+    },
+    retry: false,
+    gcTime: 0,
+  });
   const [editing, setEditing] = useState<VariantEdit | null>(null);
   const [editingFile, setEditingFile] = useState<FileTarget | null>(null);
   const [deleting, setDeleting] = useState<VariantDeleteTarget | null>(null);
@@ -140,17 +156,9 @@ export function ModelPage() {
 
   const { model: m, variant: resolved, schema } = model.data;
   const deprecated = m.deprecated;
-  const comparisons = new Map<string, ReturnType<typeof comparison>>();
-  if (m.tuning?.length) {
-    for (const id of new Set(m.tuning.map((pair) => pair.optimized.id))) {
-      comparisons.set(id, comparison(m.variants, m.tuning.filter((pair) => pair.optimized.id === id)));
-    }
-  } else {
-    const legacy = comparison(m.variants);
-    if (legacy) comparisons.set(legacy.optimized, legacy);
-  }
-  const site = index.data?.site;
-  const variants = [...m.variants].sort((a, b) => Number(!!b.default) - Number(!!a.default));
+  const recipeResource = { ...modelResource, site: index.data?.site, metadata: metadata.data };
+  const sorted = [...recipes].sort((a, b) => Number(!!b.summary.default) - Number(!!a.summary.default));
+  const variants = sorted.map(({ summary }) => summary);
   // On v1 every variant is at its entry's version; on v2 each is at its own.
   const shared = sharedVersion(variants);
   const digest = shared ? variants[0].digest : undefined;
@@ -217,13 +225,18 @@ export function ModelPage() {
           </AlertDescription>
         </Alert>
       )}
-      <PanelTabs
-        items={[
-          { value: "variants", label: t("model.tabs.variants"), count: variants.length },
-          { value: "info", label: t("model.tabs.info") },
-          ...extensionTabs,
-        ]}
-      />
+      <div className="sticky top-0 z-20 flex items-center gap-3 bg-surface-page">
+        <div className="min-w-0 flex-1">
+          <PanelTabs
+            items={[
+              { value: "variants", label: t("model.tabs.variants"), count: variants.length },
+              { value: "info", label: t("model.tabs.info") },
+              ...extensionTabs,
+            ]}
+          />
+        </div>
+        {tab === "variants" && <RecipeCompare key={JSON.stringify([choice.selected, name])} model={recipeResource} recipes={sorted} />}
+      </div>
 
       <TabsContent value="variants" className="p-0">
         {variants.length === 0 ? (
@@ -233,27 +246,27 @@ export function ModelPage() {
             </EmptyHeader>
           </Empty>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            {variants.map((v) => (
-              <div key={v.id} ref={v.id === requestedVariant ? variantRef : undefined} data-variant-id={v.id}
-                tabIndex={-1} className="h-full scroll-m-4 outline-none">
-                <VariantCard
-                  v={v}
-                  highlighted={v.id === requestedVariant}
-                  modelResource={modelResource}
-                  kind={variantKind(v, m.tuning)}
-                  version={shared ? undefined : v.version}
-                  uplift={comparisons.get(v.id) ?? null}
-                  report={reportLink(site, name, comparisons.get(v.id)?.report)}
-                  nodes={nodes.data?.nodes}
-                  gpus={gpus}
-                  onDeploy={onDeploy ? () => onDeploy({ model: name, catalog: choice.selected, variant: v.id }) : undefined}
-                  onEdit={writable ? () => setEditing({ kind: "edit", catalog: choice.selected, model: name, id: v.id }) : undefined}
-                  onDelete={writable ? () => setDeleting({ catalog: choice.selected, model: name, id: v.id }) : undefined}
-                />
-              </div>
-            ))}
-          </div>
+          <ul className="fleet-recipe-list" aria-label={t("recipe.name")}>
+            {sorted.map((recipe) => {
+              const v = recipe.summary;
+              const targeted = v.id === requestedVariant;
+              return (
+                <li key={v.id} ref={targeted ? variantRef : undefined} data-variant-id={v.id}
+                  aria-current={targeted || undefined} tabIndex={-1}>
+                  <RecipeCard
+                    recipe={recipe}
+                    modelResource={recipeResource}
+                    origin={recipeOrigin(metadata.data, v)}
+                    nodes={nodes.data?.nodes}
+                    gpus={gpus}
+                    onDeploy={onDeploy ? () => onDeploy({ model: name, catalog: choice.selected, variant: v.id }) : undefined}
+                    onEdit={writable ? () => setEditing({ kind: "edit", catalog: choice.selected, model: name, id: v.id }) : undefined}
+                    onDelete={writable ? () => setDeleting({ catalog: choice.selected, model: name, id: v.id }) : undefined}
+                  />
+                </li>
+              );
+            })}
+          </ul>
         )}
       </TabsContent>
 
@@ -285,28 +298,19 @@ export function ModelPage() {
   );
 }
 
-function VariantCard({
-  v,
-  highlighted,
+function RecipeCard({
+  recipe,
   modelResource,
-  kind,
-  version,
-  uplift,
-  report,
+  origin,
   nodes,
   gpus,
   onDeploy,
   onEdit,
   onDelete,
 }: {
-  v: ModelVariant;
-  highlighted: boolean;
+  recipe: Recipe;
   modelResource: CatalogModelResource;
-  kind: Kind;
-  // The variant's own version, when the model's variants are not all at one.
-  version?: string;
-  uplift: ReturnType<typeof comparison>;
-  report?: string;
+  origin?: ReturnType<typeof recipeOrigin>;
   nodes?: Node[];
   gpus?: GPUSpec[];
   onDeploy?: () => void;
@@ -314,90 +318,76 @@ function VariantCard({
   onDelete?: () => void;
 }) {
   const t = useT();
-  const r = v.requires;
+  const v = recipe.summary;
   const fit = fitness(v, nodes, gpus);
   const docs = httpLink(v.link);
-  const extensionActions = useResourcePresentations<CatalogVariantResource>({
+  const variantContext = {
     resourceType: "catalog-variant",
     resourceKey: JSON.stringify([modelResource.catalog, modelResource.model.name, v.id, v.version, v.digest]),
-    resource: { ...modelResource, variant: v },
-  }, "collection.card.actions", true);
-  const hasExtensionActions = extensionActions.length > 0;
-  return (
+    resource: { ...modelResource, variant: v } satisfies CatalogVariantResource,
+  };
+  const extensionBadges = useResourcePresentations(variantContext, "resource.badges", true);
+  const extensionActions = useResourcePresentations(variantContext, "collection.card.actions", true);
+  const [open, setOpen] = useState(false);
+  return <>
     <SectionCard
-      className={cn("h-full", hasExtensionActions && "flex flex-col", highlighted && "ring-2 ring-primary ring-offset-2 ring-offset-surface-page")}
-      title={
-        <span className="inline-flex flex-wrap items-center gap-2">
-          <span className="font-mono">{v.id}</span>
-          {version && <span className="text-xs text-muted-foreground">v{version}</span>}
-          {v.default && <Badge variant="secondary">{t("model.default")}</Badge>}
-          {v.deprecated && (
-            <Badge variant="warning" title={typeof v.deprecated === "string" ? v.deprecated : undefined}>
-              {t("catalog.deprecated")}
-            </Badge>
-          )}
-          {(kind.optimized || uplift) && <TuningBadge result={uplift} />}
-          {kind.baseline && <Badge variant="outline">{t("model.baseline")}</Badge>}
-          <Badge variant="outline">{v.engine}</Badge>
-        </span>
-      }
-      actions={
-        (onDeploy || onEdit) && (
-          <span className="flex items-center gap-1">
-            {onDeploy && (
-              <Button size="sm" onClick={onDeploy}>
-                {t("model.deploy")}
-              </Button>
-            )}
-            {onEdit && onDelete && (
-              <DropdownMenu>
-                <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-7" aria-label={t("common:table.actions")} />}>
-                  <MoreHorizontal className="size-4" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={onEdit}>{t("common:actions.edit")}</DropdownMenuItem>
-                  <DropdownMenuItem variant="destructive" onClick={onDelete}>
-                    {t("common:actions.delete")}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </span>
-        )
-      }
-      footer={hasExtensionActions && extensionActions.map(({ content }) => content)}
-      footerClassName="mt-auto flex flex-wrap items-center justify-end gap-2 empty:hidden"
+      className="fleet-recipe-card"
+      headerDivider={false}
+      padded={false}
+      icon={<Layers aria-hidden className="fleet-recipe-icon" />}
+      title={<span className="fleet-recipe-title">
+        <Button variant="link" size="sm" className="fleet-recipe-name" title={v.id}
+          aria-haspopup="dialog" onClick={() => setOpen(true)}>
+          <span className="truncate">{v.id}</span>
+          <ChevronRight aria-hidden className="size-3.5" />
+        </Button>
+        <span className="text-xs font-normal text-muted-foreground">v{v.version}</span>
+        <Badge variant="outline">{v.engine}</Badge>
+        {v.default && <Badge variant="secondary">{t("model.default")}</Badge>}
+        {v.deprecated && (
+          <Badge variant="warning" title={typeof v.deprecated === "string" ? v.deprecated : undefined}>
+            {t("catalog.deprecated")}
+          </Badge>
+        )}
+        {origin && <Badge variant="outline">{t(`recipe.${origin}`)}</Badge>}
+        {extensionBadges.map(({ content }) => content)}
+      </span>}
+      actions={(onDeploy || onEdit) && <>
+        {onDeploy && <Button size="sm" onClick={onDeploy}>{t("model.deploy")}</Button>}
+        {onEdit && onDelete && (
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("common:table.actions")} />}>
+              <MoreHorizontal className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={onEdit}>{t("common:actions.edit")}</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onClick={onDelete}>{t("common:actions.delete")}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </>}
+      contentClassName="fleet-recipe-body"
     >
-      <div className="space-y-3 text-sm">
-        {v.description && <p className="text-muted-foreground">{v.description}</p>}
-        <PropertyList
-          columns={2}
-          items={[
-            { label: "GPU", value: r.nodes && r.nodes > 1 ? t("model.gpusNodes", { n: r.gpus, nodes: r.nodes }) : t("model.gpus", { n: r.gpus }) },
-            { label: t("model.runsOn"), value: r.gpuProduct?.length ? gpuModels(r).join(" / ") : t("model.anyGpu", { vendor: vendorLabel(r.vendor) }) },
-            { label: t("model.topology"), value: r.topology || "-" },
-            { label: t("model.chart"), value: `${v.chart.name}-${v.chart.version}` },
-            ...(r.rdma ? [{ label: t("model.rdma"), value: "✓" }] : []),
-          ]}
-        />
-        <div className="flex flex-wrap items-center gap-2">
-          <span className={cn("text-xs", fit ? (fit.ok ? "text-success" : "text-warning") : "text-muted-foreground")}>
-            {fit ? t(fit.ok ? "model.fitOk" : "model.fitBad", { n: fit.matching, needed: fit.needed }) : t("model.fitUnknown")}
-          </span>
-          <span className="ms-auto flex gap-3 text-xs">
-            {report && (
-              <a href={report} target="_blank" rel="noreferrer" className="text-primary hover:underline">
-                {t("model.report")}
-              </a>
-            )}
-            {docs && (
-              <a href={docs} target="_blank" rel="noreferrer" className="text-primary hover:underline">
-                {t("model.docs")}
-              </a>
-            )}
-          </span>
+      <RecipeParameters recipe={recipe} />
+      <RecipeSummaryExtensions model={modelResource} summary={v} compact />
+      {docs && <a href={docs} target="_blank" rel="noreferrer" className="text-primary hover:underline">{t("model.docs")}</a>}
+      <div className="fleet-recipe-meta">
+        <RecipeBuild recipe={recipe} />
+        <div className="fleet-recipe-bottom">
+          <div className="fleet-recipe-status">
+            <span className={cn("fleet-recipe-fit", fit && (fit.ok ? "text-success" : "text-warning"))}>
+              {fit ? t(fit.ok ? "model.fitOk" : "model.fitBad", { n: fit.matching, needed: fit.needed }) : t("model.fitUnknown")}
+            </span>
+            {recipe.deployments != null && <span title={t("recipe.deployed")}>{t("recipe.inUse", { n: recipe.deployments })}</span>}
+          </div>
+          {extensionActions.length > 0 && (
+            <footer className="flex flex-wrap items-center justify-end gap-2 empty:hidden">
+              {extensionActions.map(({ content }) => content)}
+            </footer>
+          )}
         </div>
       </div>
     </SectionCard>
-  );
+    {open && <RecipeDetails recipe={recipe} model={modelResource} onClose={() => setOpen(false)} />}
+  </>;
 }

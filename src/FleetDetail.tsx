@@ -1,7 +1,7 @@
+import { RecipeBadges } from "./RecipeBadges";
 import { Code2, MoreHorizontal, RefreshCw } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@modelsphere/ui";
 import { gatewayWithdrawn, useFleetActions, type FleetActionAccess } from "./useFleetActions";
-import { TuningBadge } from "./TuningBadge";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, PanelTabs, PropertyList, ResourceTable, SectionCard, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger, type ResourceColumn, type RowAction, type StatusVariant } from "@modelsphere/ui";
@@ -481,7 +481,7 @@ export function FleetDetail({ fleet, actionAccess = {}, memberApi, memberService
     { key: "health", title: "服务健康", width: 115, render: ({ service }) => <FleetStatusIndicator {...memberHealth(service?.status, !!memberApi && !services)} size="sm" /> },
     { key: "hardware", title: "硬件 / 配方", width: 240, render: ({ hardware, service }) => <div className="fleet:space-y-1"><Badge variant="outline">{hardware.model}</Badge>
       {service?.recipe && <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1"><Link className="fleet:block fleet:text-xs fleet:text-primary fleet:hover:underline" to={memberRecipePath(service.recipe)}>{service.recipe.modelLabel || service.recipe.model} · {service.recipe.variant}</Link>
-        {(service.recipe.optimized || service.recipe.uplift !== undefined) && <TuningBadge uplift={service.recipe.uplift} />}
+        <RecipeBadges member={service.recipe} />
       </div>}
     </div> },
     { key: "gpus", title: "占用算力", width: 155, render: ({ gpus, requestedGpus, memberNodes }) => <div className="fleet:min-w-0">

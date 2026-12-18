@@ -1,5 +1,5 @@
+import { RecipeBadges } from "./RecipeBadges";
 import { countRange } from "./replicaBounds";
-import { TuningBadge } from "./TuningBadge";
 import { useId, type ReactNode } from "react";
 import { Badge, Button, FieldInput, FloatingField, SectionCard } from "@modelsphere/ui";
 import { Box, ExternalLink, Pencil, Settings2 } from "lucide-react";
@@ -32,12 +32,11 @@ export function ReviewProperties({ items, compact = false }: { items: { label: s
 
 export function ReviewRecipeBadges({ model, recipe }: { model?: WizardModel; recipe: Recipe }) {
   if (!model) return null;
-  const { optimized, uplift, isDefault, baseline } = recipeInfo(model, recipe);
+  const { isDefault } = recipeInfo(model, recipe);
   const className = "fleet:shrink-0 fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:leading-none";
   return <>
-    {optimized && <TuningBadge uplift={uplift} className={className} />}
+    <RecipeBadges model={model} recipe={recipe} compact />
     {isDefault && <Badge variant="outline" className={className}>默认配方</Badge>}
-    {baseline && <Badge variant="outline" className={className}>基线配方</Badge>}
   </>;
 }
 

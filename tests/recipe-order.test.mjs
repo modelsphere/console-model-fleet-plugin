@@ -9,7 +9,7 @@ registerHooks({
   },
 });
 
-const { defaultAvailableRecipe, matchingRecipes, recipeCapacityError, recipeInfo, recipeLabel, sortedGpuGroups } = await import("../src/creation.ts");
+const { defaultAvailableRecipe, matchingRecipes, recipeCapacityError, recipeInfo, sortedGpuGroups } = await import("../src/creation.ts");
 const { createApi } = await import("../src/api.ts");
 const { mockTransport, newMockState } = await import("../preview/data.ts");
 const group = (product) => ({ id: product, product, vendor: "nvidia", resource: "nvidia.com/gpu", totalCards: 8, cardsByNode: [8] });
@@ -46,10 +46,10 @@ test("wizard retains model descriptions, tags and optional Hugging Face sources"
 test("recipes prefer the catalog default, then tuned uplift descending, baseline and other recipes", () => {
   assert.deepEqual(matchingRecipes(model, group("H800")).map(({ id }) => id), ["default", "fast", "zero", "slow", "unknown", "baseline", "other"]);
   assert.equal(model.variants[0].id, "other", "sorting must not mutate the catalog");
-  assert.equal(recipeLabel(model, model.variants[4]), "default · 默认 · 调优 +10%");
-  assert.equal(recipeLabel(model, model.variants[3]), "fast · 调优 +42.6%");
-  assert.equal(recipeLabel(model, model.variants[6]), "zero · 调优 +0%");
-  assert.equal(recipeLabel(model, model.variants[1]), "slow · 调优 -4%");
+  assert.equal(recipeInfo(model, model.variants[4]).uplift, 10);
+  assert.equal(recipeInfo(model, model.variants[3]).uplift, 42.55);
+  assert.equal(recipeInfo(model, model.variants[6]).uplift, 0);
+  assert.equal(recipeInfo(model, model.variants[1]).uplift, -4);
 });
 
 test("default selection skips full GPU groups and recipes that need more free cards", () => {
@@ -74,7 +74,7 @@ test("incompatible defaults fall back to the highest ranked compatible recipe; r
 
 test("tuning percentages apply only to the measured recipe version and ignore dangling comparisons", () => {
   assert.equal(recipeInfo(model, recipe("fast", { version: "2.0.0" })).uplift, undefined);
-  assert.equal(recipeLabel(model, recipe("fast", { version: "2.0.0" })), "fast · 调优");
+  assert.equal(recipeInfo(model, recipe("fast", { version: "2.0.0" })).optimized, true);
   const dangling = { ...model, tuning: [{ ...pair("fast", 99), baseline: { id: "removed" } }] };
   assert.equal(recipeInfo(dangling, recipe("fast")).optimized, false);
   const legacy = recipe("optimized", { description: "-3.5% on the tuning benchmark" });
@@ -98,5 +98,5 @@ test("wizard loading retains catalog default and tuning metadata for the actual 
   });
   const [loaded] = await api.loadCatalog("models");
   assert.equal(loaded.defaultVariant, "vllm-tp1-a100");
-  assert.equal(recipeLabel(loaded, matchingRecipes(loaded, group("A100"))[0]), "vllm-tp1-a100 · 默认 · 调优 +33%");
+  assert.equal(recipeInfo(loaded, matchingRecipes(loaded, group("A100"))[0]).uplift, 33);
 });

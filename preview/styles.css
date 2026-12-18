@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "@modelsphere/ui/base.css";
 @import "../src/creation.css";
+@import "../src/inferences/recipe-list.css";
 @config "../node_modules/@modelsphere/ui/tokens/tailwind-preset.cjs";
 @custom-variant fleet (&);
 @source "../src";
