@@ -11,7 +11,13 @@ import { useResourcePresentations } from "@inferences/extensions/surface";
 import { useT } from "../i18n";
 import { deploymentCount, recipeFacts } from "../recipe-summary";
 
-export type Recipe = { summary: ModelVariant; detail?: Variant; loading: boolean; deployments?: number };
+export type Recipe = {
+  summary: ModelVariant;
+  detail?: Variant;
+  facts: Record<string, string>;
+  loading: boolean;
+  deployments?: number;
+};
 
 export function useRecipes(catalog: string, model: ModelResponse | undefined, deployments?: Deployment[]): Recipe[] {
   const variants = model?.model.variants ?? [];
@@ -32,12 +38,16 @@ export function useRecipes(catalog: string, model: ModelResponse | undefined, de
       retry: false,
     })),
   });
-  return variants.map((summary, index) => ({
-    summary,
-    detail: matches(resolved, summary) ? resolved : queries[index].data,
-    loading: !matches(resolved, summary) && queries[index].isPending,
-    deployments: deployments && deploymentCount(deployments, catalog, name, summary),
-  }));
+  return variants.map((summary, index) => {
+    const detail = matches(resolved, summary) ? resolved : queries[index].data;
+    return {
+      summary,
+      detail,
+      facts: detail ? Object.fromEntries(recipeFacts(detail)) : {},
+      loading: !detail && queries[index].isPending,
+      deployments: deployments && deploymentCount(deployments, catalog, name, summary),
+    };
+  });
 }
 
 export function RecipeSummaryExtensions({ model, summary, compact = false }: { model: CatalogModelResource; summary: ModelVariant; compact?: boolean }) {
@@ -59,12 +69,11 @@ function topology({ topology, rdma }: ModelVariant["requires"], t: ReturnType<ty
   return [topology === "single-node" ? t("recipe.single") : topology, rdma && "RDMA"].filter(Boolean).join(" · ");
 }
 
-function fields({ summary, detail, deployments }: Recipe, t: ReturnType<typeof useT>) {
-  const facts = detail ? recipeFacts(detail) : [];
+function fields({ summary, detail, facts, deployments }: Recipe, t: ReturnType<typeof useT>) {
   return [
     ["hardware", hardware(summary, t)],
     ["topology", topology(summary.requires, t)],
-    ...facts,
+    ...Object.entries(facts),
     ["image", detail?.image?.tag || ""],
     ["chart", `${summary.chart.name} ${summary.chart.version}`],
     ["deployed", deployments == null ? "" : String(deployments)],
@@ -73,36 +82,28 @@ function fields({ summary, detail, deployments }: Recipe, t: ReturnType<typeof u
 
 export function RecipeParameters({ recipe }: { recipe: Recipe }) {
   const t = useT();
-  const { summary, loading, detail } = recipe;
+  const { summary, loading, facts } = recipe;
   if (loading) return <div className="fleet-recipe-loading"><Spinner size="sm" variant="ring" /></div>;
   const gpu = hardware(summary, t);
-  const f = detail ? Object.fromEntries(recipeFacts(detail)) : {};
-  const parallel = [f.parallel, f.precision, f.quant].filter(Boolean).join(" · ");
+  const layout = [topology(summary.requires, t), facts.parallel].filter(Boolean).join(" · ");
   const sg = summary.engine === "sglang";
-  const columns = [
-    [
-      { label: t("recipe.hardware"), value: gpu.replaceAll("NVIDIA-GeForce-RTX-", "RTX "), title: gpu },
-      { label: t("recipe.execution"), value: parallel },
-    ],
-    [
-      { label: t("recipe.context"), value: f.context },
-      { label: t(sg ? "recipe.requests" : "recipe.sequences"), value: sg ? f.requests : f.sequences },
-    ],
-    [
-      { label: t("recipe.topology"), value: topology(summary.requires, t) },
-      { label: t(sg ? "recipe.staticLimit" : "recipe.memoryLimit"), value: sg ? f.staticMemory : f.memory },
-    ],
-  ] as const;
-  return <div className="fleet-recipe-facts" role="group" aria-label={t("recipe.params")}>
-    {columns.map((pair) => <dl key={pair[0].label}>
-      {pair.map((fact) => <div key={fact.label}>
-        <dt title={fact.label}>{fact.label}</dt>
-        <dd title={"title" in fact ? fact.title : fact.value}>
-          {fact.value?.endsWith(" tokens") ? <>{fact.value.slice(0, -7)}<small> tokens</small></> : fact.value || "—"}
-        </dd>
-      </div>)}
-    </dl>)}
-  </div>;
+  return <dl className="fleet-recipe-facts" aria-label={t("recipe.params")}>
+    <div>
+      <dt>{t("recipe.hardware")}</dt>
+      <dd className="fleet-recipe-hardware">
+        <span title={gpu}>{gpu.replaceAll("NVIDIA-GeForce-RTX-", "RTX ")}</span>
+        {layout && <small>{layout}</small>}
+      </dd>
+    </div>
+    <div>
+      <dt>{t("recipe.context")}</dt>
+      <dd>{facts.context ? <>{facts.context.replace(/ tokens$/, "")}<small> tokens</small></> : "—"}</dd>
+    </div>
+    <div>
+      <dt>{t(sg ? "recipe.requests" : "recipe.sequences")}</dt>
+      <dd>{(sg ? facts.requests : facts.sequences) || "—"}</dd>
+    </div>
+  </dl>;
 }
 
 export function RecipeBuild({ recipe }: { recipe: Recipe }) {

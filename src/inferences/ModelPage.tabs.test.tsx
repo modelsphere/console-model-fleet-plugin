@@ -246,10 +246,13 @@ it("places the pinned recipe's compact summary between its parameters and build 
 it("keeps a compact card per recipe and defers descriptions and raw configuration to the dialog", () => {
   const before = detail.variant;
   const variants = model.variants;
-  const first = { ...variant, description: "Full recipe notes" };
+  const first = { ...variant, description: "Full recipe notes", requires: { ...variant.requires, gpuProduct: ["NVIDIA-H800-80GB"] } };
   const second = { ...variant, id: "recipe-b", default: false };
   model.variants = [second, first];
-  detail.variant = { ...before, ...first, values: { model: { contextLength: 18432 }, extraArgs: ["--dtype=bfloat16", "--tp=1"] } };
+  detail.variant = { ...before, ...first, values: {
+    model: { contextLength: 18432 },
+    extraArgs: ["--dtype=bfloat16", "--tp=1", "--max-num-seqs=32", "--gpu-memory-utilization=0.9"],
+  } };
   try {
     const page = render(detailPath + "&variant=recipe-b");
     const cards = page.match(/<li\b[^>]*data-variant-id[^>]*>[\s\S]*?<\/li>/g) ?? [];
@@ -258,14 +261,13 @@ it("keeps a compact card per recipe and defers descriptions and raw configuratio
     expect(cards[0]).toContain('aria-haspopup="dialog"');
     expect(cards[0]).toContain("fleet-recipe-card");
     expect(cards[0]).toContain("运行参数");
-    expect(cards[0]).toContain("TP1 · BF16");
-    expect(cards[0]).toContain("18,432<small> tokens</small>");
-    const columns = cards[0]?.match(/<dl>.*?<\/dl>/g) ?? [];
-    expect(columns).toHaveLength(3);
-    for (const column of columns) expect(column.match(/<dt /g)).toHaveLength(2);
-    expect(columns[0]).toMatch(/硬件.*并行/);
-    expect(columns[1]).toMatch(/上下文上限.*最大序列数/);
-    expect(columns[2]).toMatch(/部署拓扑.*单节点.*显存上限/);
+    expect(cards[0]).toMatch(/<h3[^>]*>.*>vllm<\/span><span[^>]*>BF16<\/span>.*<\/h3>/);
+    const facts = cards[0]?.match(/<dl class="fleet-recipe-facts".*?<\/dl>/)?.[0] ?? "";
+    expect(facts.match(/<dt>/g)).toHaveLength(3);
+    expect(facts).toMatch(/硬件需求.*H800 × 1.*单节点 · TP1.*上下文上限.*18,432<small> tokens<\/small>.*最大序列数.*>32</);
+    expect(facts).not.toContain("BF16");
+    expect(cards[0]).not.toMatch(/显存|90%/);
+    expect(cards[1]).not.toContain("BF16");
     expect(cards[0]).not.toContain("aria-current");
     expect(cards[1]).toContain('aria-current="true"');
     expect(cards[1]).toMatch(/class="fleet-recipe-loading"><[^>]*role="status"[^>]*animate-spin/);
@@ -273,6 +275,25 @@ it("keeps a compact card per recipe and defers descriptions and raw configuratio
     expect(page).not.toMatch(/Full recipe notes|<pre\b|<table\b/);
     expect(page).toContain("对比配方");
     expect(page.indexOf("对比配方")).toBeLessThan(page.indexOf("fleet-recipe-list"));
+  } finally {
+    model.variants = variants;
+    detail.variant = before;
+  }
+});
+
+it("shows SGLang quantization and request capacity without exposing static memory on the card", () => {
+  const before = detail.variant;
+  const variants = model.variants;
+  const sg = { ...variant, engine: "sglang", requires: { gpus: 8, nodes: 2, rdma: true, gpuProduct: ["NVIDIA-GeForce-RTX-3090"] } };
+  model.variants = [sg];
+  detail.variant = { ...before, ...sg, values: {
+    extraArgs: ["--tp-size=8", "--dp-size=2", "--max-running-requests=128", "--quantization=fp8", "--mem-fraction-static=0.85"],
+  } };
+  try {
+    const page = render(detailPath);
+    expect(page).toMatch(/>sglang<\/span><span[^>]*>fp8<\/span>/);
+    expect(page).toMatch(/RTX 3090 × 8 × 2 节点.*RDMA · TP8 · DP2.*最大运行请求数.*>128</);
+    expect(page).not.toMatch(/显存|85%|最大序列数|BF16/);
   } finally {
     model.variants = variants;
     detail.variant = before;

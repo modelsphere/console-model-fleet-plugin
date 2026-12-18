@@ -342,7 +342,11 @@ function RecipeCard({
           <ChevronRight aria-hidden className="size-3.5" />
         </Button>
         <span className="text-xs font-normal text-muted-foreground">v{v.version}</span>
-        <Badge variant="outline">{v.engine}</Badge>
+        <span className="fleet-recipe-engine">
+          <Badge variant="outline">{v.engine}</Badge>
+          {recipe.facts.precision && <Badge variant="outline" title={t("recipe.precision")}>{recipe.facts.precision}</Badge>}
+          {recipe.facts.quant && <Badge variant="outline" title={t("recipe.quant")}>{recipe.facts.quant}</Badge>}
+        </span>
         {v.default && <Badge variant="secondary">{t("model.default")}</Badge>}
         {v.deprecated && (
           <Badge variant="warning" title={typeof v.deprecated === "string" ? v.deprecated : undefined}>
