@@ -1,3 +1,4 @@
+import { RecipeBadges } from "./RecipeBadges";
 import type { MemberConfigDraft, InferenceMemberConfigAdapter } from "./memberConfigTypes";
 import { DraftMemberConfigEditor } from "./inferences/components/MemberConfigEditor";
 import { stringify } from "yaml";
@@ -573,7 +574,7 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   return <div className="fleet-parameter-panel">
     <aside className="fleet-member-rail"><header><h3>已选资源与配方</h3></header>{rows.map(({group,recipe,selection,range,defaultCeiling}) => <button type="button" key={group.id} aria-label={`配置 ${group.product}`} aria-pressed={active?.group.id === group.id} onClick={() => onFocus(group.id)}>
       <span className="fleet-member-card-row"><strong title={group.product}>{group.product}</strong><span className="fleet-member-card-count">{countRange(selection.minCards,selection.maxCards,defaultCeiling)} 卡 · {countRange(range.minReplicas,range.maxReplicas,defaultCeiling)} 实例</span></span>
-      <span className="fleet-member-card-row"><span className="fleet-member-card-recipe" title={recipe.id}>{recipe.id}</span><span className="fleet-member-card-badges">{recipeInfo(model, recipe).optimized && <Badge variant="info">调优</Badge>}{recipeInfo(model, recipe).isDefault && <Badge variant="outline">默认</Badge>}{!!drafts[group.id]?.changedCount && <Badge variant="info">已改 {drafts[group.id].changedCount} 项</Badge>}</span></span>
+      <span className="fleet-member-card-row"><span className="fleet-member-card-recipe" title={recipe.id}>{recipe.id}</span><span className="fleet-member-card-badges"><RecipeBadges model={model} recipe={recipe} compact />{recipeInfo(model, recipe).isDefault && <Badge variant="outline">默认</Badge>}{!!drafts[group.id]?.changedCount && <Badge variant="info">已改 {drafts[group.id].changedCount} 项</Badge>}</span></span>
     </button>)}</aside>
     <div className="fleet-member-editor">
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">

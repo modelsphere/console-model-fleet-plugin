@@ -17,6 +17,16 @@
 
 关机和开机使用原成员命名空间。彻底删除时先卸载成员，再按创建时记录的 UID 核验专用命名空间，清空后回收，最后删除 Fleet。原本存在的命名空间或含其他资源的命名空间会保留。
 
+## 配方展示扩展
+
+模型库使用 Console 的资源扩展，插件缺席或没有查看权限时，配方参数、对比与部署仍可用。展示组件自行处理加载状态、空结果、报告和样式。
+
+| 资源 | 位置 | 上下文 |
+| --- | --- | --- |
+| `catalog-model` | `resource.badges` | 模型库卡片提供模型和用于筛选排序的 `facets` |
+| `catalog-variant` | `resource.badges`、`collection.card.summary` | 模型、配方版本与摘要，以及可选的目录站点 `site` 和模型元数据 `metadata`。卡片摘要使用 `compact: true`，详情和对比使用 `false` |
+| `inference-recipe` | `resource.badges` | 创建向导与服务页面提供目录、模型、配方标识、可用版本及现有配方属性 |
+
 ## 本地预览
 
 依赖同级 `console` 检出中的 SDK 和 UI，目录结构如下：

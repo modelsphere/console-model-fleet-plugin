@@ -190,6 +190,7 @@ export interface VariantRef {
 export interface Tuning {
   baseline: VariantRef;
   optimized: VariantRef;
+  metric?: string;
   // The headline: percent gained on the tuning benchmark, 44 meaning +44%.
   uplift?: number;
   // Every workload the benchmark ran, when it ran more than one.
