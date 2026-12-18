@@ -31,7 +31,7 @@ Console 统一按请求方法检查 `backends/inference-fleets`。fleetd 使用�
 | Kubernetes 中的 fleetd Pod | Kubernetes 自动注入并轮转的 ServiceAccount 凭据，无需手工签发 Token 或配置 kubeconfig |
 | 本机运行的 fleetd | 单独签发短期 ServiceAccount Token，写入仅本机用户可读的 kubeconfig；测试凭据到期后需要重新签发 |
 
-SA 的创建、Pod 绑定和凭据轮转由部署流程处理。默认安装开启创建、开关机、删除和命名空间回收，并部署独立授权控制器。站点可通过 `allowCreate`、`allowShutdown`、`allowDelete` 和 `allowNamespaceCleanup` 按需关闭这些能力。
+SA 的创建、Pod 绑定和凭据轮转由部署流程处理。默认安装开启创建、开关机和删除，并部署独立授权控制器。命名空间自动回收默认关闭。启用删除前，请核对[成员身份和存储保护范围](fleet-deletion-design.md#卸载前检查)。
 
 ### 成员命名空间授权
 
@@ -70,7 +70,7 @@ python3 scripts/adopt-member-namespace.py qwen-service \
 
 回收时仅忽略当前安装生成且规则、主体、namespace UID 完全匹配的成员授权对象。额外授权或修改过的对象会保留空间。保留空间释放管理归属后，控制器撤销自动授权。
 
-自动回收使用目标集群的 API discovery。成员角色通过平台管理的 Namespace 内的 RoleBinding 授予所有 namespaced 资源的 `list`，包括安装后新增的 CRD。只有确认空空间才删除 Namespace。检查或授权受阻时，删除任务保留归属并重试，超时后可继续原任务。静态授权仍使用 `namespaceCleanupResources`。fleetd 只按指定名称读取 Fleet namespace 的根证书。
+自动回收使用目标集群的 API discovery。成员角色通过平台管理的 Namespace 内的 RoleBinding 授予所有 namespaced 资源的 `list`，包括 Secret 和安装后新增的 CRD。该权限可读取 Secret 内容。要求 fleetd 完全无法读取成员 Secret 的站点应关闭 `allowNamespaceCleanup` 并核对现有角色绑定。普通成员卸载不依赖此权限。只有确认空空间才删除 Namespace。检查或授权受阻时，删除任务保留归属并重试，超时后可继续原任务。fleetd 只按指定名称读取 Fleet namespace 的根证书。
 
 升级前将已有 Fleet 的所有成员 namespace 加入清单（旧对象可能使用共享 namespace）。采用同一 Helm release 升级可自动移除旧的成员集群授权；跨 release 迁移或手工创建的旧 ClusterRoleBinding 需要管理员另行清理。RBAC 授权叠加，保留旧绑定会使新的范围限制失效。
 

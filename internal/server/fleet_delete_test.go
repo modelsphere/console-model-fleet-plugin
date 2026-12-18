@@ -28,25 +28,24 @@ const fleetDeletionPath = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/
 const fleetDeletionBody = `{"uid":"uid-qwen-dual","generation":1,"confirmName":"qwen-dual"}`
 
 type deletionFixture struct {
-	s                   *Server
-	dyn                 *dynamicfake.FakeDynamicClient
-	handler             http.Handler
-	token               string
-	deletes             int
-	fail                bool
-	exists              bool
-	omitExists          bool
-	revision            int
-	namespace           string
-	typed               *k8sfake.Clientset
-	backend             string
-	uid                 string
-	helmStatus          string
-	omitPlanStatus      bool
-	uninstalling        bool
-	extraObjects        []map[string]any
-	manifestSummary     map[string]any
-	omitManifestSummary bool
+	s               *Server
+	dyn             *dynamicfake.FakeDynamicClient
+	handler         http.Handler
+	token           string
+	deletes         int
+	fail            bool
+	exists          bool
+	omitExists      bool
+	revision        int
+	namespace       string
+	typed           *k8sfake.Clientset
+	backend         string
+	uid             string
+	helmStatus      string
+	omitPlanStatus  bool
+	uninstalling    bool
+	extraObjects    []map[string]any
+	manifestSummary map[string]any
 }
 
 func newDeletionFixture(t *testing.T) *deletionFixture {
@@ -68,6 +67,7 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 	route := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "routing.modelsphere.dev/v1alpha1", "kind": "ModelRoute", "metadata": map[string]any{"name": "qwen", "namespace": memberNS, "uid": "route-uid"}}}
 	pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "qwen-pod", "namespace": memberNS, "labels": map[string]any{"app": "qwen-vllm"}}}}
 	engine := shutdownSwissTestDeployment("qwen", map[string]any{"app": "qwen-vllm"}, 1)
+	engine.SetUID("engine-uid")
 	cart := shutdownSwissTestDeployment("qwen-cart", map[string]any{"app.kubernetes.io/instance": "qwen", "app.kubernetes.io/name": "cart"}, 2)
 	for _, deploy := range []*unstructured.Unstructured{engine, cart} {
 		deploy.SetNamespace(memberNS)
@@ -140,7 +140,10 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 			if f.uninstalling {
 				phase, rev, model = "uninstalling", 0, ""
 			}
-			body := map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": f.helmStatus}
+			body := map[string]any{"exists": f.exists, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": f.helmStatus}
+			if f.uid != "" {
+				body["uid"] = f.uid
+			}
 			if !f.omitPlanStatus {
 				body["planStatus"] = map[string]any{"phase": phase}
 			}
@@ -156,7 +159,7 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 			}}
 			objs = append(objs, f.extraObjects...)
 			body := map[string]any{"objects": objs}
-			if !f.omitManifestSummary && f.manifestSummary != nil {
+			if f.manifestSummary != nil {
 				body["manifestSummary"] = f.manifestSummary
 			}
 			write(body)
@@ -470,6 +473,7 @@ func TestFleetDeletionPreflightAndIdentity(t *testing.T) {
 	for _, kind := range []string{"storage", "shared", "revision"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newDeletionFixture(t)
+			f.uid, f.manifestSummary = "", nil
 			f.submit(t)
 			switch kind {
 			case "storage":
@@ -615,6 +619,7 @@ func TestFleetDeletionLLMServiceWaitsForVerifiedFinalizer(t *testing.T) {
 		t.Run(result, func(t *testing.T) {
 			f := newDeletionFixture(t)
 			f.backend, f.uid = "llmsvc", "operator-object"
+			f.manifestSummary = nil
 			f.submit(t)
 			f.withdraw(t)
 			f.step(t, deletionUninstalling) // Swiss accepted the asynchronous delete.
@@ -643,11 +648,16 @@ func TestFleetDeletionLLMServiceWaitsForVerifiedFinalizer(t *testing.T) {
 
 func TestFleetDeletionNeverReadsKubernetesSecrets(t *testing.T) {
 	f := newDeletionFixture(t)
+	f.uid, f.manifestSummary = "", nil
 	f.typed.PrependReactor("*", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("fleetd must not access secrets"))
 	})
 	f.submit(t)
 	f.withdraw(t)
+	if state := f.record(t).Operation.MemberStates[0]; state.HelmDeploymentUID != "engine-uid" || state.RouteUID != "route-uid" || state.ReleaseUID != "" {
+		t.Fatalf("wrong identity for Helm without a release UID: %+v", state)
+	}
+	f.s.fleetShutdown = newFleetShutdownStore(f.s.kube, "console-test", "console")
 	f.step(t, deletionUninstalling)
 	_ = f.dyn.Resource(shutdownPodsGVR).Namespace("models").Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{})
 	f.step(t, deletionFleet)
@@ -655,7 +665,7 @@ func TestFleetDeletionNeverReadsKubernetesSecrets(t *testing.T) {
 	if f.deletes != 1 {
 		t.Fatalf("Swiss DELETE called %d times, want 1", f.deletes)
 	}
-	for _, action := range f.typed.Actions() {
+	for _, action := range append(f.typed.Actions(), f.dyn.Actions()...) {
 		if action.GetResource().Resource == "secrets" {
 			t.Fatalf("fleetd accessed Kubernetes secrets during deletion: %v", action)
 		}
@@ -664,6 +674,7 @@ func TestFleetDeletionNeverReadsKubernetesSecrets(t *testing.T) {
 
 func TestFleetDeletionObjectErrorBlocksBeforeWithdrawal(t *testing.T) {
 	f := newDeletionFixture(t)
+	f.manifestSummary = nil
 	f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "qwen"}, "error": "forbidden"}}
 	f.submit(t)
 	f.step(t, shutdownBlocked)
@@ -674,17 +685,12 @@ func TestFleetDeletionObjectErrorBlocksBeforeWithdrawal(t *testing.T) {
 	}
 }
 
-func TestFleetDeletionRequiresManifestSummaryWithHooks(t *testing.T) {
+func TestFleetDeletionChecksManifestSummaryWhenProvided(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		mutate    func(*deletionFixture)
 		wantError string
 	}{
-		{
-			name:      "missing summary fails closed",
-			mutate:    func(f *deletionFixture) { f.omitManifestSummary = true },
-			wantError: "manifest and hook summary",
-		},
 		{
 			name:      "incomplete summary fails closed",
 			mutate:    func(f *deletionFixture) { f.manifestSummary["complete"] = false },
@@ -757,10 +763,94 @@ func TestFleetDeletionRequiresManifestSummaryWithHooks(t *testing.T) {
 	}
 }
 
+func TestFleetDeletionRetriesBlockedPreflightWithoutSummary(t *testing.T) {
+	f := newDeletionFixture(t)
+	f.backend, f.uid, f.manifestSummary = "llmsvc", "operator-object", nil
+	f.submit(t)
+	record := f.record(t)
+	f.s.blockFleetShutdown(t.Context(), record, record.Operation, errors.New("Swiss did not return a complete installed manifest and hook summary"))
+	f.submit(t)
+	f.withdraw(t)
+	if op := f.record(t).Operation; op.ID != record.Operation.ID || op.MemberStates[0].ReleaseUID != f.uid {
+		t.Fatalf("did not resume with verified LLMService identity: %+v", op)
+	}
+	f.step(t, deletionUninstalling)
+	if f.deletes != 1 {
+		t.Fatalf("Swiss DELETE called %d times, want 1", f.deletes)
+	}
+}
+
+func TestFleetDeletionRetryKeepsPreviouslyVerifiedMemberIdentity(t *testing.T) {
+	f := newDeletionFixture(t)
+	f.manifestSummary = nil
+	f.submit(t)
+	record := f.record(t)
+	op := record.Operation.copy()
+	// This member passed preflight before a later member blocked the operation.
+	state := &op.MemberStates[0]
+	state.Backend, state.ReleaseUID, state.RouteUID = f.backend, f.uid, "route-uid"
+	f.s.blockFleetShutdown(t.Context(), record, op, errors.New("another member blocked preflight"))
+	f.uid = ""
+	f.submit(t)
+	f.step(t, shutdownBlocked)
+	if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
+		t.Fatal("retried preflight discarded the previously verified Helm release UID")
+	}
+}
+
+func TestFleetDeletionHelmWithoutReleaseUID(t *testing.T) {
+	for _, change := range []string{"missing engine UID", "replaced engine", "replaced route", "lost ownership", "missing saved UID", "new protected object"} {
+		t.Run(change, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.uid, f.manifestSummary = "", nil
+			f.submit(t)
+			if change != "missing engine UID" {
+				f.withdraw(t)
+			}
+			switch change {
+			case "missing saved UID":
+				record := f.record(t)
+				op := record.Operation.copy()
+				op.MemberStates[0].HelmDeploymentUID = ""
+				if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
+					t.Fatal(err)
+				}
+			case "new protected object":
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"kind": "PersistentVolumeClaim"}}}
+			default:
+				resource := shutdownDeploymentsGVR
+				if change == "replaced route" {
+					resource = shutdownModelRoutesGVR
+				}
+				client := f.dyn.Resource(resource).Namespace(f.namespace)
+				obj, err := client.Get(t.Context(), "qwen", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch change {
+				case "missing engine UID":
+					obj.SetUID("")
+				case "lost ownership":
+					obj.SetAnnotations(nil)
+				default:
+					obj.SetUID("replacement")
+				}
+				if _, err := client.Update(t.Context(), obj, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatal("uninstalled without a verified Helm member")
+			}
+		})
+	}
+}
+
 func TestFleetDeletionRejectsMissingOrReplacedReleaseUID(t *testing.T) {
-	t.Run("missing helm uid blocks before withdrawal", func(t *testing.T) {
+	t.Run("missing LLMService uid blocks before withdrawal", func(t *testing.T) {
 		f := newDeletionFixture(t)
-		f.uid = ""
+		f.backend, f.uid, f.manifestSummary = "llmsvc", "", nil
 		f.submit(t)
 		f.step(t, shutdownBlocked)
 		obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
@@ -778,6 +868,18 @@ func TestFleetDeletionRejectsMissingOrReplacedReleaseUID(t *testing.T) {
 		f.step(t, shutdownBlocked)
 		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
 			t.Fatalf("accepted replaced Helm release at same revision: %s", f.record(t).Operation.Message)
+		}
+	})
+
+	t.Run("lost Helm release UID cannot switch to deployment identity", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.manifestSummary = nil
+		f.submit(t)
+		f.withdraw(t)
+		f.uid = ""
+		f.step(t, shutdownBlocked)
+		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
+			t.Fatal("accepted a missing previously verified Helm release UID")
 		}
 	})
 
@@ -880,7 +982,13 @@ func TestFleetDeletionRechecksInstalledObjectsBeforeUninstall(t *testing.T) {
 		{
 			name: "manifest summary unavailable before uninstall",
 			mutate: func(f *deletionFixture) {
-				f.omitManifestSummary = true
+				f.manifestSummary = nil
+			},
+		},
+		{
+			name: "summary becomes incomplete before uninstall",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["includesHooks"] = false
 			},
 		},
 	} {
