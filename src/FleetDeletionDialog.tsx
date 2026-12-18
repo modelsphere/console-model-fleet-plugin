@@ -48,7 +48,7 @@ export function FleetDeletionDialog({ fleet, api, canDelete, onClose, onRefresh 
     return <ConfirmDialog open title={operation ? "继续删除模型服务" : "删除模型服务"} action="删除"
       items={[{ name: fleetServiceName(fleet), id: name }]} itemsLabel="将要删除的模型服务"
       description={<>
-        将关闭模型服务并卸载关联的推理实例，进行中的请求可能中断。删除后无法通过开机恢复。服务创建的专用命名空间将在清空后回收。已有命名空间、模型权重和共享存储保留。无法安全清理时会停止并报告原因。
+        将关闭模型服务并卸载关联的推理实例，进行中的请求可能中断。删除后无法通过开机恢复。随实例创建的存储可能一并删除，请先确认模型权重和共享数据已独立保存。仅在启用自动回收且确认服务专用命名空间为空时，才会删除该空间。
         <span className="fleet:mt-2 fleet:block">命名空间：{namespace} · 目标集群：{api.targetId || "默认集群"}</span>
         {members.length > 0 && <span className="fleet:mt-2 fleet:block">
           将卸载的推理实例（{members.length}）

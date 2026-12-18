@@ -66,6 +66,8 @@ type fleetShutdownMemberState struct {
 	RouteUID          string               `json:"routeUID,omitempty"`
 	ReleaseUID        string               `json:"releaseUID,omitempty"`
 	HelmSecretUID     string               `json:"helmSecretUID,omitempty"`
+	HelmDeploymentUID string               `json:"helmDeploymentUID,omitempty"`
+	SummaryVerified   bool                 `json:"summaryVerified,omitempty"`
 	Backend           string               `json:"backend,omitempty"`
 	StartRevision     int                  `json:"startRevision,omitempty"`
 	StartPlan         string               `json:"startPlan,omitempty"`

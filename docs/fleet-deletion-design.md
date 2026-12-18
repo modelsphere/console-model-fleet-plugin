@@ -1,6 +1,6 @@
 # 聚合服务彻底删除
 
-fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 Fleet 的网关入口后，fleetd 通过 Swiss 现有接口卸载成员。
+fleetd 记录删除进度，核对 Swiss 返回的成员信息和集群中的工作负载。autoconfig 撤回 Fleet 的网关入口后，fleetd 通过 Swiss 卸载成员。
 
 ## 流程
 
@@ -11,12 +11,12 @@ fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 
  -> 删除 Fleet -> 等待 finalizer 完成
 ```
 
-- 只支持创建向导管理的单节点 Helm 或 LLMService SGLang/vLLM 成员。阻止卸载包含 PVC、PV、Namespace 的 release，模型权重和共享存储不由此操作删除。
+- 只支持创建向导管理的单节点 Helm 或 LLMService SGLang/vLLM 成员。Swiss 返回的对象或摘要中出现 PVC、PV、Namespace 时，fleetd 会阻止卸载。使用 Swiss 0.7.5 时，需在 Chart 发布或部署时约束存储资源和 hooks，详见[卸载前检查](#卸载前检查)。
 - 使用现有关机任务存储与 Lease；开机、关机和删除共用每 Fleet 的 CAS 记录，互斥执行。任务跨重启恢复；失败显式继续，成功记录保留七天。
 - DELETE `/oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}/deletion` 接收 `{uid,generation,confirmName}`，返回 202 和进度。重复提交返回原任务；blocked 任务在重新核对后继续。
 - GET 同路径，使用 `?uid=…` 查询。Fleet 已删除仍能读取该 UID 的任务，不混淆同名新对象。进度沿用关机视图结构，阶段新增 draining、uninstalling、cleaning-namespace、deleting-fleet，成员 stopped 表示资源已清理。
 - 列表和详情增加可选 deletion 视图。目标发现增加可选 canDelete。前端提供独立 inference-fleets.delete 权限。
-- Console 检查 `backends/inference-fleets` 的 `delete` 权限，后台使用 fleetd 的 Kubernetes 与 Swiss 服务凭据。fleetd 不申请任何 Kubernetes Secret 读取权限；启用 `inferenceFleets.rbac.allowDelete` 后，Chart 在成员命名空间仅授予只读工作负载查询权限（`modelroutes`、`deployments`、`pods`）。自动回收空成员空间（`allowNamespaceCleanup: true`）需配合 `autoAuthorizeMembers: true` 与 `allowCreate: true`，手动 `memberNamespaces` 模式不授予 `secrets` 权限且不支持开启命名空间回收。[配置与迁移](plugin-backend-migration.md#成员命名空间授权)
+- Console 检查 `backends/inference-fleets` 的 `delete` 权限，后台使用 fleetd 的 Kubernetes 与 Swiss 服务凭据。成员预检和卸载只需查询 `modelroutes`、`deployments`、`pods`，无需 `secrets/get`。默认关闭专用命名空间自动回收。启用 `allowNamespaceCleanup` 时需同时开启 `autoAuthorizeMembers` 和 `allowCreate`，检查空空间所用的通配 `list` 权限也能读取其中的 Secret。手动 `memberNamespaces` 模式不支持自动回收。[配置与迁移](plugin-backend-migration.md#成员命名空间授权)
 - 卸载前重新核对集群 UID、Fleet UID/generation/成员配置、ModelRoute UID、release 身份与版本。记录每次卸载尝试后才调用 Swiss；请求结果未知时先查状态，显式继续才允许重试。
 - 每次卸载和最终删除前重新检查共享引用。Fleet 删除使用 UID/resourceVersion 前置条件。
 - 确认消息明确提示在途请求可能中断。当前 autoconfig 状态只证明控制面配置已清理，30 秒宽限不代表请求排空；Swiss 未提供原子身份条件，外部工具并发替换 release 的窗口仍存在。
@@ -60,7 +60,15 @@ fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 
 
 ## 卸载前检查
 
-fleetd 不直接读取目标集群中的 Helm release Secret，而是在撤回入口前和调用 Swiss 卸载前两次向 Swiss 核对：
+撤回网关前先预检全部成员，每个成员卸载前再核对一次。fleetd 不读取 Helm release Secret 来验证成员。
 
-1. **不可变 release 身份**：Swiss `/status` 必须为 Helm 与 LLMService 成员均返回非空的不可变 `uid`；fleetd 在预检阶段持久化该 `releaseUID`，并在卸载前与最新状态重新比对，缺失或发生变化（同名同版本被替换）均 fail-closed 拦截。
-2. **完整清单与 hooks 存储保护**：Swiss `/objects` 除逐项对象检查外，必须返回 `manifestSummary`（且 `complete: true`、`includesHooks: true`、无 `error`）。若 Swiss 未提供完整摘要（例如未包含 hooks 检查的旧版 Swiss）或清单/hooks 包含 `PersistentVolume`、`PersistentVolumeClaim` 或 `Namespace`，任务保留进度并 fail-closed 阻断卸载。
+| 检查项 | 规则 |
+|---|---|
+| 共同条件 | 核对模型、后端、revision、Plan 哈希、ModelRoute UID 和 Deployment 的 Helm 归属。Helm 状态必须为 `deployed` 或 `failed`，有进行中的操作时阻止卸载。 |
+| LLMService | 要求 `applied` 且 Swiss `/status` 返回非空 UID。UID 丢失或变化时停止。已提交的异步卸载仍等待原对象和成员资源消失。 |
+| Helm | Swiss 提供 UID 时保存并严格比对。Swiss 0.7.5 省略该字段，此时保存引擎 Deployment UID，并与 ModelRoute UID 一起复核。已记录的身份不能在重试时切换或丢失。这些检查无法防止在最后一次核对与 DELETE 之间发生的替换。 |
+| Swiss `/objects` | 始终检查返回的对象和读取错误。可省略 `manifestSummary`。若提供摘要，要求 `complete` 和 `includesHooks` 都为真、无错误且 `kinds` 非空。预检已验证的摘要在卸载前消失时停止。拒绝空类型、未展开的 List、PV、PVC、Namespace 及其类型列表。 |
+
+Swiss 0.7.5 只报告部分自定义资源。缺少摘要时，fleetd 无法发现未报告的存储声明和 hooks。只对经过审查的 Chart 启用自动删除，确保模型权重和共享存储由实例之外的系统管理，并审核卸载 hooks。卸载后的空空间检查无法保护已随 release 删除的资源。
+
+升级 fleetd 后，在删除预检阶段受阻的任务可通过“继续删除”重新预检。升级不会自动重试或跳过验证。
