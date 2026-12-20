@@ -599,7 +599,17 @@
 .fleet-review-member { padding: 16px; display: flex; flex-direction: column; gap: 16px; background: color-mix(in srgb,var(--muted) 15%,var(--card)); border: 1px solid var(--border); border-radius: 8px; }
 .fleet-review-mode { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
 @media (max-width: 959px) { .fleet-selection-columns { min-height: 500px; } .fleet-parameter-panel { grid-template-columns: 240px minmax(0,1fr); } }
-@media (max-width: 700px) { .fleet-selection-columns { display: flex; overflow-x: auto; } .fleet-selection-columns > * { flex: 0 0 85%; } .fleet-parameter-panel { grid-template-columns: 170px minmax(0,1fr); } .fleet-member-editor { padding: 0 12px 12px; } .fleet-wizard-footer { padding: 0 12px; } }
+@media (max-width: 700px) {
+  .fleet-selection-columns { display: flex; overflow-x: auto; }
+  .fleet-selection-columns > * { flex: 0 0 85%; }
+  .fleet-parameter-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .fleet-member-rail { max-height: 25dvh; border-right: 0; }
+  .fleet-wizard-footer { padding: 0 12px; }
+}
+.fleet-member-toolbar > nav { overflow-x: auto; }
 .fleet-member-editor { display: flex; flex-direction: column; gap: 8px; }
 .fleet-member-editor > :not(.fleet-member-editor-instance) { flex-shrink: 0; }
 .fleet-member-editor-instance { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -771,4 +781,78 @@
 .fleet-operation-scroll {
   margin-inline-start: -8px;
   padding-inline-start: 8px;
+}
+
+/* Module styles own topology layout; unprefixed responsive utilities are not bundled. */
+.fleet-runtime-grid {
+  --fleet-runtime-column-gap: 2rem;
+  --fleet-runtime-row-gap: 2.5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--fleet-runtime-row-gap) var(--fleet-runtime-column-gap);
+  align-items: stretch;
+}
+
+.fleet-runtime-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fleet-runtime-card > strong + span { flex: 1; }
+
+.fleet-runtime-connector {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  color: var(--muted-foreground);
+}
+
+@media (min-width: 640px) {
+  .fleet-runtime-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1279px) {
+  .fleet-runtime-grid { gap: 1rem; }
+}
+
+@media (min-width: 1280px) {
+  .fleet-runtime-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fleet-runtime-scale { grid-column: 2; }
+  .fleet-runtime-compute { grid-column: 3 / span 2; }
+  .fleet-runtime-connector { display: block; }
+
+  /* Lines occupy only the gaps, so wrapped text can grow either row freely. */
+  .fleet-runtime-connector[data-direction="right"] {
+    top: 50%;
+    left: 100%;
+    width: var(--fleet-runtime-column-gap);
+    border-top: 2px dashed currentColor;
+  }
+  .fleet-runtime-connector[data-direction="down"] {
+    top: 100%;
+    left: 50%;
+    height: var(--fleet-runtime-row-gap);
+    border-left: 2px dashed currentColor;
+  }
+  .fleet-runtime-connector::after {
+    content: "";
+    position: absolute;
+    width: 0;
+    height: 0;
+  }
+  .fleet-runtime-connector[data-direction="right"]::after {
+    right: 0;
+    top: -5px;
+    border-block: 4px solid transparent;
+    border-left: 6px solid currentColor;
+  }
+  .fleet-runtime-connector[data-direction="down"]::after {
+    bottom: 0;
+    left: -5px;
+    border-inline: 4px solid transparent;
+    border-top: 6px solid currentColor;
+  }
 }
