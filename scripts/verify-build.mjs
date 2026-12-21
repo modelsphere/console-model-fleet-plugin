@@ -23,6 +23,7 @@ for (const candidate of ['fleet:flex', 'fleet-wizard-sheet', 'ms-wizard-choice-c
 for (const [source, output] of [
   ['components/inference-wizard.css', 'inferences-components-inference-wizard.css'],
   ['gpus-page.css', 'inferences-gpus-page.css'],
+  ['recipe-list.css', 'inferences-recipe-list.css'],
   ['site-profile.css', 'inferences-site-profile.css'],
 ]) assert.equal(await readFile(`frontend/${output}`, 'utf8'), await readFile(`src/inferences/${source}`, 'utf8'));
 const css = await readFile('frontend/inference-fleets.css', 'utf8');
@@ -71,4 +72,4 @@ assert.equal(definition.menus.length, 7);
 assert.ok(namespaces.includes('inferences'));
 assert.equal(typeof components.MemberConfigEditor, 'function');
 assert.equal(definition.playgroundTargets[0].catalogPath, '/inferences/catalog');
-console.log(JSON.stringify({ sdk: await realpath('node_modules/@modelsphere/plugin-sdk'), sharedLibrariesBundled: duplicated, routes: Object.keys(routes), menus: definition.menus.length, namespaces, candidates: candidates.length, bundleBytes: Buffer.byteLength(code), customStylesheets: 4 }, null, 2));
+console.log(JSON.stringify({ sdk: await realpath('node_modules/@modelsphere/plugin-sdk'), sharedLibrariesBundled: duplicated, routes: Object.keys(routes), menus: definition.menus.length, namespaces, candidates: candidates.length, bundleBytes: Buffer.byteLength(code), customStylesheets: 5 }, null, 2));

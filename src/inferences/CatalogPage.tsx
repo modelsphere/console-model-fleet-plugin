@@ -30,7 +30,6 @@ import { usePermissions, useModulePath } from "@modelsphere/plugin-sdk";
 import { api, type CatalogInfo, type CatalogSchema } from "@swiss/lib/api";
 import { facetsOf, sorters, type Facets } from "@swiss/lib/catalog";
 import { useCatalogChoice } from "@swiss/components/CatalogChoice";
-import { TuningBadge } from "./components/TuningBadge";
 import { useT } from "@inferences/i18n";
 import { buildFleetCreatePath } from "./path";
 import { writableCatalogs } from "@inferences/catalog-write-lib";
@@ -276,11 +275,15 @@ function ModelCard({ x, catalog, schema, to, onDeploy }: {
   const navigate = useNavigate();
   const m = x.model;
   const open = () => navigate(to, { state: { fromList: true } });
-  const extensionActions = useResourcePresentations<CatalogModelResource>({
+  const context = {
     resourceType: "catalog-model",
     resourceKey: JSON.stringify([catalog, m.name]),
-    resource: { catalog, model: m, schema },
-  }, "collection.card.actions", true);
+    resource: { catalog, model: m, schema } satisfies CatalogModelResource,
+  };
+  const extensionActions = useResourcePresentations(context, "collection.card.actions", true);
+  const extensionBadges = useResourcePresentations({
+    ...context, resource: { ...context.resource, facets: x },
+  }, "resource.badges", true);
   return (
     <div
       role="link"
@@ -330,7 +333,7 @@ function ModelCard({ x, catalog, schema, to, onDeploy }: {
 
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
         {x.deprecated && <Badge variant="warning">{t("catalog.deprecated")}</Badge>}
-        {(x.cmp || Object.values(x.kinds).some((kind) => kind.optimized)) && <TuningBadge result={x.cmp} />}
+        {extensionBadges.map(({ content }) => content)}
         {(m.tags ?? []).slice(0, 3).map((tag) => (
           <Badge key={tag} variant="secondary">
             {tag}

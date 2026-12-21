@@ -1,4 +1,4 @@
-import { TuningBadge } from "./TuningBadge";
+import { RecipeBadges } from "./RecipeBadges";
 import { useEffect, useMemo, useState } from "react";
 import { CircleHelp, Code2, ExternalLink, FlaskConical, Layers, MoreHorizontal, Plus, Search } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -223,9 +223,7 @@ function MemberTable({ fleet, memberApi, memberServicePath }:
                             className="fleet:min-w-0 fleet:truncate fleet:font-medium fleet:text-primary fleet:underline-offset-4 fleet:hover:underline">
                             {recipe.modelLabel || recipe.model}
                           </Link>
-                          {(recipe.optimized || recipe.uplift !== undefined) && (
-                            <TuningBadge uplift={recipe.uplift} className="fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:leading-none" />
-                          )}
+                          <RecipeBadges member={recipe} compact />
                         </div>
                         <div className="fleet:text-xs fleet:text-muted-foreground">
                           {recipe.pd

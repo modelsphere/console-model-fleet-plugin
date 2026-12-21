@@ -36,10 +36,6 @@ export function variantKind(v: Pick<ModelVariant, "id" | "description">, tuning?
   return { optimized, baseline: !optimized && tuning.some((t) => t.baseline.id === v.id) };
 }
 
-export function formatUplift(pct: number): string {
-  return `${pct < 0 ? "" : "+"}${Math.round(pct * 10) / 10}%`;
-}
-
 export interface Comparison {
   baseline: string;
   optimized: string;
@@ -94,33 +90,6 @@ export function comparison(
   };
 }
 
-// What an uplift number means, for tooltips. Workload names are the report's:
-// input + output tokens per request.
-export const UPLIFT_HELP =
-  "Throughput of the tuned variant over its baseline, from the tuning benchmark. " +
-  "Workloads are input + output tokens per request, e.g. 50k + 1.5k.";
-
-// The workload the headline number was measured on: the first whose number is
-// the headline. Absent when the benchmark recorded no workloads.
-export function headlineWorkload(c: Comparison) {
-  return c.workloads.find((w) => w.uplift === c.uplift);
-}
-
-export function otherWorkloads(c: Comparison) {
-  const head = headlineWorkload(c);
-  return c.workloads.filter((w) => w !== head);
-}
-
-// One result with its workload: "+23.4% at 8k + 1k tokens".
-export function workloadLabel(w: { name: string; uplift: number }): string {
-  return `${formatUplift(w.uplift)} at ${w.name} tokens`;
-}
-
-// Every result in one line: "+58% at 50k + 1.5k tokens, +23.4% at 8k + 1k tokens".
-export function workloadSummary(c: Comparison): string {
-  return c.workloads.map(workloadLabel).join(", ");
-}
-
 // Tag colors. The tags in use get a fixed hue; any other tag gets one picked
 // from its name, so a new tag is colored and stays the same color. The same
 // table as swiss-catalog's hack/build-site.js.
@@ -150,19 +119,6 @@ export function tagHue(tag: string): Hue {
 // variants[].link is only schema-checked as a URI, which admits javascript:.
 export function httpLink(link?: string): string | undefined {
   return link && /^https?:\/\//i.test(link) ? link : undefined;
-}
-
-// A tuned variant's perf report, where the catalog's site serves it:
-// <site>models/<name>/<report>. The link is built here rather than carried by
-// the variant, whose version file is immutable and could not name a page
-// published after it. Undefined when the catalog publishes no site.
-export function reportLink(site: string | undefined, model: string, report?: string): string | undefined {
-  if (!site || !report) return undefined;
-  try {
-    return httpLink(new URL(`models/${encodeURIComponent(model)}/${encodeURIComponent(report)}`, site).href);
-  } catch {
-    return undefined;
-  }
 }
 
 // The version every variant is at, as on a v1 catalog where they share their

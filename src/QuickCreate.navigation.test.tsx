@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -89,8 +90,12 @@ function harness(seed = false, wrapBackend?: (base: Transport) => Transport) {
   return { api, calls, completed, back, state: () => state };
 }
 async function mount(test: ReturnType<typeof harness>, prefill?: ComponentProps<typeof QuickCreate>["prefill"], canCreate = true) {
-  await act(() => root.render(<QuickCreate api={test.api} actor={actor} canCreate={canCreate}
-    recoveryKey="wizard-test" onBack={test.back} onComplete={test.completed} prefill={prefill} />));
+  await act(() => root.render(
+    <QueryClientProvider client={new QueryClient()}>
+      <QuickCreate api={test.api} actor={actor} canCreate={canCreate}
+        recoveryKey="wizard-test" onBack={test.back} onComplete={test.completed} prefill={prefill} />
+    </QueryClientProvider>,
+  ));
 }
 async function configure() {
   await ready(() => expect(button("下一步：配置参数").disabled).toBe(false));

@@ -283,12 +283,6 @@ export function recipeInfo(model: WizardModel, recipe: Recipe) {
   return { isDefault: recipe.id === defaultId, optimized, baseline, uplift };
 }
 
-export function recipeLabel(model: WizardModel, recipe: Recipe) {
-  const { isDefault, optimized, baseline, uplift } = recipeInfo(model, recipe);
-  const tuning = optimized ? uplift === undefined ? "调优" : `调优 ${uplift < 0 ? "" : "+"}${Math.round(uplift * 10) / 10}%` : baseline ? "基线" : "";
-  return [recipe.id, isDefault ? "默认" : "", tuning].filter(Boolean).join(" · ");
-}
-
 export function matchingRecipes(model: WizardModel, group: GpuGroup): Recipe[] {
   return model.variants.filter((recipe) => (
     recipe.vendor === group.vendor && (!recipe.gpuProducts.length || recipe.gpuProducts.includes(group.product))
