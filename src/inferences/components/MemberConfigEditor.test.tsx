@@ -932,4 +932,55 @@ describe("MemberConfigEditor", () => {
       ).toBe(initial);
     },
   );
+
+  it("saves an Ascend member carrying huawei.com/Ascend910 tolerations in catalog and YAML edits", async () => {
+    const { props, context, compose } = fixture();
+    const toleration = {
+      key: "huawei.com/Ascend910",
+      operator: "Exists",
+      effect: "NoSchedule",
+    };
+    context.profile!.nodes = {
+      gpus: [
+        {
+          vendor: "ascend",
+          resource: "huawei.com/Ascend910",
+          labelKey: "accelerator/huawei-ascend910",
+          products: [{ product: "Ascend-910B4", values: ["Ascend910B4-1"] }],
+        },
+      ],
+    };
+    context.model.variant.requires = { gpus: 2, vendor: "ascend" };
+    context.model.variant.values = {
+      ...context.model.variant.values,
+      tolerations: [toleration],
+    };
+    context.model.model.variants = [context.model.variant];
+    props.gpuGroup = {
+      id: "ascend-910b4",
+      vendor: "ascend",
+      product: "Ascend-910B4",
+      resource: "huawei.com/Ascend910",
+      cardsByNode: [8],
+      freeCards: 8,
+    };
+
+    await mount(props);
+    await openYamlEditor();
+    await input(
+      [en.wizard.yaml.custom, zh.wizard.yaml.custom],
+      "tolerations:\n  - key: huawei.com/Ascend910\n    operator: Exists\n    effect: NoSchedule\n",
+    );
+    await act(async () => button("保存配置").click());
+    await vi.waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
+    expect(compose).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[role="alert"]')?.textContent,
+    ).toBeUndefined();
+    expect(
+      parseValues(String(compose.mock.calls[0][0].editsYAML)),
+    ).toMatchObject({
+      tolerations: [toleration],
+    });
+  });
 });

@@ -260,16 +260,34 @@ export function projectMemberConfig(member: MemberPreview, planRequest: SwissPla
   const values = planValues(plan);
   validateMemberCapabilities(values, plan.chart);
   // YAML can edit scheduling directly; enforce the same product boundary as the form.
+  // Scope to affinity and nodeSelector subtrees so taint tolerations and resource maps
+  // carrying GPU keys (e.g. huawei.com/Ascend910) are not rejected as GPU affinity.
+  const affinityKeys = new Set(["affinity", "affinityReplace", "nodeAffinity", "podAffinity", "podAntiAffinity"]);
+  const productKey = (key: string) => key === group.labelKey || /^(?:nvidia\.com\/gpu\.product|amd\.com\/gpu\.product|(?:huawei\.com\/)?(?:Ascend910|device-id)|cambricon\.com\/.*product)$/i.test(key);
+  const accepted = new Set([group.product, ...(group.productValues ?? [])]);
+  const checkNodeSelector = (value: unknown): void => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (productKey(key) && typeof child === "string" && !accepted.has(child)) throw new Error("节点选择器不能切换显卡型号。");
+    }
+  };
+  const checkAffinity = (value: unknown): void => {
+    if (Array.isArray(value)) { value.forEach(checkAffinity); return; }
+    if (!value || typeof value !== "object") return;
+    const map = value as Record<string, unknown>;
+    if (typeof map.key === "string" && productKey(map.key) && (map.operator !== "In" || !Array.isArray(map.values) || !map.values.length || map.values.some((product) => !accepted.has(String(product))))) throw new Error("GPU 亲和性不能切换显卡型号。");
+    for (const [key, child] of Object.entries(map)) {
+      if (key === "matchLabels" || key === "nodeSelector") { checkNodeSelector(child); continue; }
+      checkAffinity(child);
+    }
+  };
   const checkGpu = (value: unknown): void => {
     if (Array.isArray(value)) { value.forEach(checkGpu); return; }
     if (!value || typeof value !== "object") return;
-    const map = value as Record<string, unknown>;
-    const productKey = (key: string) => key === group.labelKey || /^(?:nvidia\.com\/gpu\.product|amd\.com\/gpu\.product|(?:huawei\.com\/)?(?:Ascend910|device-id)|cambricon\.com\/.*product)$/i.test(key);
-    const accepted = new Set([group.product, ...(group.productValues ?? [])]);
-    if (typeof map.key === "string" && productKey(map.key) && (map.operator !== "In" || !Array.isArray(map.values) || !map.values.length || map.values.some((product) => !accepted.has(String(product))))) throw new Error("GPU 亲和性不能切换显卡型号。");
-    for (const [key, child] of Object.entries(map)) {
-      if (productKey(key) && typeof child === "string" && !accepted.has(child)) throw new Error("节点选择器不能切换显卡型号。");
-      checkGpu(child);
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (affinityKeys.has(key)) checkAffinity(child);
+      else if (key === "nodeSelector") checkNodeSelector(child);
+      else checkGpu(child);
     }
   };
   checkGpu(values);
