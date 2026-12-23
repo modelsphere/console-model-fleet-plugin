@@ -308,26 +308,50 @@ function constrainMemberAffinity(
   }
 }
 
+const AFFINITY_KEYS = new Set([
+  "affinity",
+  "affinityReplace",
+  "nodeAffinity",
+  "podAffinity",
+  "podAntiAffinity",
+]);
+
 function validateMemberGpuValues(
   values: Record<string, unknown>,
   binding: MemberConfigBinding,
   gpuSpecs?: GPUSpec[],
 ): void {
   const productKeys = new Set(gpuSpecs?.map((spec) => spec.labelKey));
-  const walk = (value: unknown) => {
+  const isProductKey = (key: string) =>
+    PRODUCT_KEY.test(key) || productKeys.has(key);
+
+  const checkLabelMap = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    for (const [key, child] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      if (
+        isProductKey(key) &&
+        typeof child === "string" &&
+        canonicalizeProducts([child], gpuSpecs)[0] !== binding.gpuGroup.product
+      )
+        throw new Error("节点选择器不能切换 GPU 产品。");
+    }
+  };
+
+  const walkAffinity = (value: unknown) => {
     if (Array.isArray(value)) {
-      value.forEach(walk);
+      value.forEach(walkAffinity);
       return;
     }
     if (!value || typeof value !== "object") return;
     const map = value as Record<string, unknown>;
-    if (
-      typeof map.key === "string" &&
-      (PRODUCT_KEY.test(map.key) || productKeys.has(map.key))
-    ) {
+    if (typeof map.key === "string" && isProductKey(map.key)) {
       if (
         map.operator !== "In" ||
         !Array.isArray(map.values) ||
+        !map.values.length ||
+        map.values.some((item) => typeof item !== "string" || !item) ||
         canonicalizeProducts(map.values as string[], gpuSpecs).some(
           (product) => product !== binding.gpuGroup.product,
         )
@@ -335,13 +359,29 @@ function validateMemberGpuValues(
         throw new Error("GPU 亲和性必须保持在所选 GPU 产品内。");
     }
     for (const [key, child] of Object.entries(map)) {
-      if (
-        (PRODUCT_KEY.test(key) || productKeys.has(key)) &&
-        typeof child === "string" &&
-        canonicalizeProducts([child], gpuSpecs)[0] !== binding.gpuGroup.product
-      )
-        throw new Error("节点选择器不能切换 GPU 产品。");
-      walk(child);
+      if (key === "matchLabels" || key === "nodeSelector") {
+        checkLabelMap(child);
+        continue;
+      }
+      walkAffinity(child);
+    }
+  };
+
+  // Scope GPU label checks to affinity and nodeSelector subtrees so taint
+  // tolerations (e.g. huawei.com/Ascend910) and resource maps are not treated
+  // as GPU-product affinity expressions.
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      if (AFFINITY_KEYS.has(key)) walkAffinity(child);
+      else if (key === "nodeSelector") checkLabelMap(child);
+      else walk(child);
     }
   };
   walk(values);

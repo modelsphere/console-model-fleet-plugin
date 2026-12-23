@@ -410,3 +410,97 @@ test("rebindMemberConfigDraft clears stale autoModelLabelKey when path no longer
   assert.match(yamlWithModel, /topology\.kubernetes\.io\/zone/);
   assert.match(yamlWithModel, /model\.modelsphere\.dev\/Yaml-Model-33333333/);
 });
+
+test("projectMemberConfig accepts Ascend910 tolerations while rejecting GPU product changes in affinity and nodeSelector", () => {
+  const ascendGroup = {
+    id: "ascend-910b4",
+    vendor: "ascend",
+    product: "Ascend-910B4",
+    resource: "huawei.com/Ascend910",
+    labelKey: "accelerator/huawei-ascend910",
+    productValues: ["Ascend910B4-1"],
+    totalCards: 8,
+    freeCards: 8,
+    cardsByNode: [8],
+  };
+  const ascendRecipe = { id: "tp2", version: "1", vendor: "ascend", gpuProducts: ["Ascend-910B4"], gpusPerNode: 2, nodes: 1 };
+  const makeAscend = () => {
+    const { member, result } = fixture();
+    member.groupId = ascendGroup.id;
+    member.device = ascendGroup.product;
+    member.selection = { groupId: ascendGroup.id, recipeId: ascendRecipe.id, recipeVersion: ascendRecipe.version, minCards: 2, maxCards: 2 };
+    result.planRequest.gpuProducts = [ascendGroup.product];
+    result.planRequest.gpuResource = ascendGroup.resource;
+    member.planRequest.gpuProducts = [ascendGroup.product];
+    member.planRequest.gpuResource = ascendGroup.resource;
+    result.plan.layers.form.model.gpuResource = ascendGroup.resource;
+    return { member, result };
+  };
+
+  // Tolerations carrying huawei.com/Ascend910 or the configured labelKey must be allowed (with or without effect/operator).
+  const okCase = makeAscend();
+  okCase.result.plan.layers.form.tolerations = [
+    { key: "huawei.com/Ascend910", operator: "Exists", effect: "NoSchedule" },
+    { key: "huawei.com/Ascend910", operator: "Exists" },
+    { key: "huawei.com/Ascend910", operator: "Equal", value: "compute-only", effect: "NoSchedule" },
+    { key: "huawei.com/Ascend910" },
+    { key: "accelerator/huawei-ascend910", operator: "Exists", effect: "NoSchedule" },
+  ];
+  okCase.result.plan.layers.form.resources = { limits: { "huawei.com/Ascend910": "2" } };
+  okCase.result.plan.layers.form.affinity = {
+    nodeAffinity: {
+      requiredDuringSchedulingIgnoredDuringExecution: {
+        nodeSelectorTerms: [
+          { matchExpressions: [{ key: "accelerator/huawei-ascend910", operator: "In", values: ["Ascend910B4-1"] }] },
+        ],
+      },
+    },
+  };
+  assert.doesNotThrow(() =>
+    projectMemberConfig(okCase.member, okCase.result.planRequest, okCase.result.plan, okCase.result.diff, "served", ascendGroup, ascendRecipe),
+  );
+
+  // Exists operator on a GPU product key inside nodeAffinity must still be rejected.
+  const badAffinity = makeAscend();
+  badAffinity.result.plan.layers.form.affinity = {
+    nodeAffinity: {
+      requiredDuringSchedulingIgnoredDuringExecution: {
+        nodeSelectorTerms: [
+          { matchExpressions: [{ key: "huawei.com/Ascend910", operator: "Exists" }] },
+        ],
+      },
+    },
+  };
+  assert.throws(
+    () => projectMemberConfig(badAffinity.member, badAffinity.result.planRequest, badAffinity.result.plan, badAffinity.result.diff, "served", ascendGroup, ascendRecipe),
+    /GPU 亲和性不能切换显卡型号/,
+  );
+
+  // Wrong product inside pd.prefill.affinityReplace must still be rejected.
+  const badPdAffinity = makeAscend();
+  badPdAffinity.result.plan.layers.form.pd = {
+    prefill: {
+      affinityReplace: {
+        nodeAffinity: {
+          requiredDuringSchedulingIgnoredDuringExecution: {
+            nodeSelectorTerms: [
+              { matchExpressions: [{ key: "accelerator/huawei-ascend910", operator: "In", values: ["Ascend-910B3"] }] },
+            ],
+          },
+        },
+      },
+    },
+  };
+  assert.throws(
+    () => projectMemberConfig(badPdAffinity.member, badPdAffinity.result.planRequest, badPdAffinity.result.plan, badPdAffinity.result.diff, "served", ascendGroup, ascendRecipe),
+    /GPU 亲和性不能切换显卡型号/,
+  );
+
+  // Wrong product in top-level or nested nodeSelector must still be rejected.
+  const badSelector = makeAscend();
+  badSelector.result.plan.layers.form.pd = { decode: { nodeSelector: { "accelerator/huawei-ascend910": "Ascend-910B3" } } };
+  assert.throws(
+    () => projectMemberConfig(badSelector.member, badSelector.result.planRequest, badSelector.result.plan, badSelector.result.diff, "served", ascendGroup, ascendRecipe),
+    /节点选择器不能切换显卡型号/,
+  );
+});
