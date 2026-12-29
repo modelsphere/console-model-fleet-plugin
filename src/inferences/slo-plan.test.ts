@@ -143,6 +143,35 @@ describe("SLO upgrades", () => {
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
   });
 
+  it("adopts a serviceId the server derived, and only one the editor never held", async () => {
+    // Swiss returns a derived serviceId in the form layer that the stored plan does not carry,
+    // so composing a release from its own layers does not come back as those layers. Without
+    // this, a release whose stored form layer lacks the key can never save its SLO.
+    const current = snapshot();
+    delete current.plan.layers.form.serviceId;
+    const { expected } = sloChange(current, null);
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
+    const compose = vi.spyOn(deployApi, "plan").mockResolvedValue({
+      ...expected, hash: "new",
+      layers: { ...expected.layers, form: { ...expected.layers.form, serviceId: "derived" } },
+    });
+    vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    await expect(previewSLO(current, null)).resolves.toHaveProperty("plan.hash", "new");
+
+    // One the editor did hold is still compared: a different answer is a real difference.
+    const held = snapshot();
+    held.plan.layers.form.serviceId = "mine";
+    const composed = sloChange(held, null).expected;
+    vi.spyOn(api, "releasePlan").mockResolvedValue(held.plan);
+    vi.spyOn(api, "status").mockResolvedValue(held.status);
+    compose.mockResolvedValue({
+      ...composed, hash: "new",
+      layers: { ...composed.layers, form: { ...composed.layers.form, serviceId: "theirs" } },
+    });
+    await expect(previewSLO(held, null)).rejects.toThrow("outside");
+  });
+
   it("rejects unrelated plan changes, unusable locks and no-op diffs", async () => {
     const current = snapshot();
     const { expected } = sloChange(current, null);

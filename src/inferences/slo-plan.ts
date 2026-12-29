@@ -88,6 +88,15 @@ export async function previewSLO(snapshot: Snapshot, edit: SLOEdit | null) {
   // Only accept that difference when the pinned recipe digest still matches.
   if (expected.source.digest && expected.source.digest === plan.source.digest)
     expected.source = { ...expected.source, ref: plan.source.ref };
+  // Swiss derives serviceId and returns it in the form layer even when the stored plan does
+  // not carry it, so a plan composed from a release's own stored layers does not come back
+  // as those layers. The editor cannot send what it was never given, and cannot tell that
+  // key from a concurrent change, so a release whose stored form layer lacks it could never
+  // be saved. Adopt it only when the editor held none; one it did hold is still compared,
+  // and a server that answers with a different id still fails the baseline.
+  const derivedServiceId = record(plan.layers.form).serviceId;
+  if (derivedServiceId !== undefined && record(expected.layers.form).serviceId === undefined)
+    expected.layers.form = { ...record(expected.layers.form), serviceId: derivedServiceId };
   if (!plan.hash || !samePlanBaseline(expected, plan, () => {}))
     throw new Error("The composed plan differs outside the requested SLO change. Review it in Upgrade.");
   const { namespace, name } = snapshot.plan.release;
