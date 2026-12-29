@@ -173,6 +173,9 @@
   .fleet\:max-h-24 {
     max-height: calc(var(--spacing, 0.25rem) * 24);
   }
+  .fleet\:max-h-64 {
+    max-height: calc(var(--spacing, 0.25rem) * 64);
+  }
   .fleet\:max-h-\[60dvh\] {
     max-height: 60dvh;
   }
@@ -723,6 +726,9 @@
   .fleet\:whitespace-nowrap {
     white-space: nowrap;
   }
+  .fleet\:text-accent-foreground {
+    color: var(--accent-foreground);
+  }
   .fleet\:text-destructive {
     color: var(--destructive);
   }
@@ -783,6 +789,18 @@
   @media (hover: hover) {
     .fleet\:group-hover\:text-primary:is(:where(.group):hover *) {
       color: var(--primary);
+    }
+  }
+  .fleet\:selection\:bg-primary\/25 ::selection {
+    background-color: var(--primary);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--primary) 25%, transparent);
+    }
+  }
+  .fleet\:selection\:bg-primary\/25::selection {
+    background-color: var(--primary);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--primary) 25%, transparent);
     }
   }
   .fleet\:first\:pt-0:first-child {
@@ -919,6 +937,17 @@
     .fleet\:min-\[120rem\]\:grid-cols-\[minmax\(0\,1fr\)_minmax\(320px\,30\%\)\] {
       grid-template-columns: minmax(0,1fr) minmax(320px,30%);
     }
+  }
+  .fleet\:dark\:text-muted-foreground:is(.dark *) {
+    color: var(--muted-foreground);
+  }
+  @media (hover: hover) {
+    .fleet\:dark\:hover\:text-foreground:is(.dark *):hover {
+      color: var(--foreground);
+    }
+  }
+  .fleet\:dark\:data-active\:text-primary:is(.dark *):where([data-state="active"]), .fleet\:dark\:data-active\:text-primary:is(.dark *):where([data-active]:not([data-active="false"])) {
+    color: var(--primary);
   }
   .fleet\:\[\&_\[data-slot\=panel-tabs-sticky\]\]\:bg-card [data-slot=panel-tabs-sticky] {
     background-color: var(--card);
@@ -1701,7 +1730,17 @@
 .fleet-review-member { padding: 16px; display: flex; flex-direction: column; gap: 16px; background: color-mix(in srgb,var(--muted) 15%,var(--card)); border: 1px solid var(--border); border-radius: 8px; }
 .fleet-review-mode { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
 @media (max-width: 959px) { .fleet-selection-columns { min-height: 500px; } .fleet-parameter-panel { grid-template-columns: 240px minmax(0,1fr); } }
-@media (max-width: 700px) { .fleet-selection-columns { display: flex; overflow-x: auto; } .fleet-selection-columns > * { flex: 0 0 85%; } .fleet-parameter-panel { grid-template-columns: 170px minmax(0,1fr); } .fleet-member-editor { padding: 0 12px 12px; } .fleet-wizard-footer { padding: 0 12px; } }
+@media (max-width: 700px) {
+  .fleet-selection-columns { display: flex; overflow-x: auto; }
+  .fleet-selection-columns > * { flex: 0 0 85%; }
+  .fleet-parameter-panel {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .fleet-member-rail { max-height: 25dvh; border-right: 0; }
+  .fleet-wizard-footer { padding: 0 12px; }
+}
+.fleet-member-toolbar > nav { overflow-x: auto; }
 .fleet-member-editor { display: flex; flex-direction: column; gap: 8px; }
 .fleet-member-editor > :not(.fleet-member-editor-instance) { flex-shrink: 0; }
 .fleet-member-editor-instance { display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -1873,4 +1912,100 @@
 .fleet-operation-scroll {
   margin-inline-start: -8px;
   padding-inline-start: 8px;
+}
+
+/* Module styles own topology layout; unprefixed responsive utilities are not bundled. */
+.fleet-runtime-grid {
+  --fleet-runtime-column-gap: 2rem;
+  --fleet-runtime-row-gap: 2.5rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--fleet-runtime-row-gap) var(--fleet-runtime-column-gap);
+  align-items: stretch;
+}
+
+.fleet-runtime-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fleet-runtime-card > strong + span { flex: 1; }
+
+.fleet-runtime-connector {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  color: var(--muted-foreground);
+}
+
+@media (min-width: 640px) {
+  .fleet-runtime-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1279px) {
+  .fleet-runtime-grid { gap: 1rem; }
+}
+
+@media (min-width: 1280px) {
+  .fleet-runtime-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fleet-runtime-scale { grid-column: 2; }
+  .fleet-runtime-compute { grid-column: 3 / span 2; }
+  .fleet-runtime-connector { display: block; }
+
+  /* Lines occupy only the gaps, so wrapped text can grow either row freely. */
+  .fleet-runtime-connector[data-direction="right"] {
+    top: 50%;
+    left: 100%;
+    width: var(--fleet-runtime-column-gap);
+    border-top: 2px dashed currentColor;
+  }
+  .fleet-runtime-connector[data-direction="down"] {
+    top: 100%;
+    left: 50%;
+    height: var(--fleet-runtime-row-gap);
+    border-left: 2px dashed currentColor;
+  }
+  .fleet-runtime-connector::after {
+    content: "";
+    position: absolute;
+    width: 0;
+    height: 0;
+  }
+  .fleet-runtime-connector[data-direction="right"]::after {
+    right: 0;
+    top: -5px;
+    border-block: 4px solid transparent;
+    border-left: 6px solid currentColor;
+  }
+  .fleet-runtime-connector[data-direction="down"]::after {
+    bottom: 0;
+    left: -5px;
+    border-inline: 4px solid transparent;
+    border-top: 6px solid currentColor;
+  }
+}
+
+/* Override YAML dialog owns its viewport-capped layout; host DialogContent
+   defaults to sm:max-w-sm with auto height and unprefixed arbitrary utilities
+   are not bundled into inference-fleets.css. */
+.fleet-override-yaml-dialog {
+  display: flex;
+  flex-direction: column;
+  height: 85vh;
+  max-height: calc(100vh - 2rem);
+  width: min(92vw, 80rem);
+  max-width: calc(100vw - 2rem);
+}
+
+.fleet-override-yaml-resize {
+  position: absolute;
+  right: 0.125rem;
+  bottom: 0.125rem;
+  width: 1rem;
+  height: 1rem;
+  cursor: se-resize;
+  touch-action: none;
 }

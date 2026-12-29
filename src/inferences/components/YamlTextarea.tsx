@@ -102,7 +102,7 @@ export function YamlTextarea({ value, onChange, invalid, lineNumbers, className,
           onScroll={alignHighlight}
           spellCheck={false}
           wrap="off"
-          className="absolute inset-0 m-0 size-full resize-none overflow-auto font-code outline-none selection:bg-primary/25"
+          className="absolute inset-0 m-0 size-full resize-none overflow-auto font-code outline-none fleet:selection:bg-primary/25"
           style={{
             ...CODE,
             background: "transparent",

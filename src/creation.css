@@ -856,3 +856,25 @@
     border-top: 6px solid currentColor;
   }
 }
+
+/* Override YAML dialog owns its viewport-capped layout; host DialogContent
+   defaults to sm:max-w-sm with auto height and unprefixed arbitrary utilities
+   are not bundled into inference-fleets.css. */
+.fleet-override-yaml-dialog {
+  display: flex;
+  flex-direction: column;
+  height: 85vh;
+  max-height: calc(100vh - 2rem);
+  width: min(92vw, 80rem);
+  max-width: calc(100vw - 2rem);
+}
+
+.fleet-override-yaml-resize {
+  position: absolute;
+  right: 0.125rem;
+  bottom: 0.125rem;
+  width: 1rem;
+  height: 1rem;
+  cursor: se-resize;
+  touch-action: none;
+}

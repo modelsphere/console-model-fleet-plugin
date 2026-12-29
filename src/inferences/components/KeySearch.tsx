@@ -51,14 +51,14 @@ export function KeySearch<T extends { path: string; line?: number }>({ search, o
         />
       </InputGroup>
       {open && query.trim() && (
-        <ul key={query} ref={list} role="listbox" className="absolute inset-x-0 top-full z-50 mt-1 max-h-64 overflow-auto rounded-md border bg-popover p-1 shadow-md">
+        <ul key={query} ref={list} role="listbox" className="absolute inset-x-0 top-full z-50 mt-1 fleet:max-h-64 overflow-auto rounded-md border bg-popover p-1 shadow-md">
           {hits.length ? (
             hits.map((key, i) => (
               <li
                 key={`${key.path}@${key.line}`}
                 role="option"
                 aria-selected={i === active}
-                className={cn("flex cursor-pointer items-baseline justify-between gap-3 rounded-sm px-2 py-1 font-code text-xs", i === active && "bg-accent text-accent-foreground")}
+                className={cn("flex cursor-pointer items-baseline justify-between gap-3 rounded-sm px-2 py-1 font-code text-xs", i === active && "bg-accent fleet:text-accent-foreground")}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => jump(key)}
                 onMouseMove={() => setActive(i)}
