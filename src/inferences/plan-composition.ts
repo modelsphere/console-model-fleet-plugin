@@ -22,6 +22,21 @@ export function matchesUpgradeDiff(plan: Plan, diff: DiffResult) {
 // erroring, or not having answered yet -- leaves the guard with nothing to compare, and
 // answering "unchanged" there would skip it silently. Such a case reports moved, so the caller
 // stops and the user reopens against a status that can be read.
+// Whether the stored plan changed under a form that froze its hash.
+//
+// The hash covers what a release composes to, so a concurrent apply that changes any effective
+// value moves it. Measured against swiss: the same values re-composed keep the hash, changing
+// one (priority 0 -> 3) moves it, and moving a value between layers without changing it keeps
+// it -- the server honours the new placement and hashes the same plan. So this cannot see a
+// concurrent apply that only rearranges layers; that apply renders no different object, and
+// overwriting it costs the layout rather than anything that runs. Every concurrent change that
+// alters what runs does move the hash, and the Helm revision alone does not: a layer-only apply
+// advances the LLMService generation and leaves the revision where it was.
+export function storedPlanChanged(frozen: string | undefined, live: string | undefined) {
+  if (!frozen || !live) return true;
+  return frozen !== live;
+}
+
 export function releaseMoved(frozen: Pick<ReleaseStatus, "revision" | "uid"> | undefined,
                              live: Pick<ReleaseStatus, "revision" | "uid"> | undefined) {
   if (!frozen || !live) return true;

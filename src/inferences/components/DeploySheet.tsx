@@ -1,5 +1,5 @@
 import { validReplicaRange } from "../../replicaBounds";
-import { matchesUpgradeDiff, releaseMoved } from "../plan-composition";
+import { matchesUpgradeDiff, releaseMoved, storedPlanChanged } from "../plan-composition";
 import { upgradeSLO } from "../slo-plan";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
@@ -157,7 +157,7 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
 
   // Seeded once. A later read of the plan (window focus, swissd's PD autoscaler) or a new target
   // object from a polling parent must not reset what is being typed.
-  const [upgradeBase, setUpgradeBase] = useState<{ plan: Plan; revision: number; uid?: string }>();
+  const [upgradeBase, setUpgradeBase] = useState<{ plan: Plan; revision: number; uid?: string; planHash?: string }>();
   const seedPlan = upgradeBase?.plan;
   const deployModel = upgrade ? "" : target.model;
   const gpuSpecs = profile.data?.profile?.nodes?.gpus;
@@ -199,11 +199,15 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
   const dryRun = useMutation({
     mutationFn: async ({ plan: pl, flags: nextFlags }: { plan: Plan; flags?: ApplyFlags }) => {
       const diff = await deployApi.diff({ planHash: pl.hash, applyFlags: nextFlags });
-      // The frozen status is compared with the live one; the diff only has to offer a
-      // usable lock. Holding the diff's revision against a frozen status revision reads
-      // two different counters as one, and rejects every apply once they part.
+      // The diff only has to offer a usable lock; whether the release moved is read from the
+      // status and the stored plan, each compared with what the form froze. Holding the diff's
+      // revision against a frozen status revision reads two different counters as one, and
+      // rejects every apply once they part. The plan hash is what catches a concurrent apply
+      // that changed values without reaching the Helm revision.
+      const latest = upgrade ? await api.releasePlan(target.namespace, target.release) : undefined;
       if (upgrade && (pl.release.namespace !== target.namespace || pl.release.name !== target.release ||
-          !matchesUpgradeDiff(pl, diff) || releaseMoved(upgradeBase, live.data))) throw new Error(t("slo.stale"));
+          !matchesUpgradeDiff(pl, diff) || releaseMoved(upgradeBase, live.data) ||
+          storedPlanChanged(upgradeBase?.planHash, latest?.hash))) throw new Error(t("slo.stale"));
       return diff;
     },
   });
@@ -255,6 +259,7 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
       plan: adaptiveOnly || policy?.slo?.inherited ? current.data : upgradeSLO(current.data),
       revision: live.data.revision,
       uid: live.data.uid,
+      planHash: current.data.hash,
     });
   }, [upgrade, current.data, current.isFetching, seedPlan, live.data, live.isFetching, adaptiveOnly, policy?.slo?.inherited]);
   const assignmentBlocked = rel.owned || (rel.assignmentLocked && !adaptiveOnly);

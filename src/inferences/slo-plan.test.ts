@@ -117,6 +117,7 @@ describe("SLO upgrades", () => {
     const current = snapshot();
     const { expected } = sloChange(current, edit);
     vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
     vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "+ SLO" });
     const apply = vi.spyOn(deployApi, "apply").mockResolvedValue({ planHash: "new", release: "m", revision: 4, status: "deployed", output: "" });
@@ -130,6 +131,7 @@ describe("SLO upgrades", () => {
   it("allows an index refresh only with an unchanged pinned recipe", async () => {
     const current = snapshot();
     vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     current.plan.source = { ...current.plan.source, ref: "old-index", digest: "same" };
     const { expected } = sloChange(current, null);
     const refreshed = { ...expected, hash: "new", source: { ...expected.source, ref: "new-index" } };
@@ -145,6 +147,7 @@ describe("SLO upgrades", () => {
     const current = snapshot();
     const { expected } = sloChange(current, null);
     vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     const compose = vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, profile: "other" });
     const diff = vi.spyOn(deployApi, "diff");
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
@@ -164,6 +167,22 @@ describe("SLO upgrades", () => {
     await expect(previewSLO(current, null)).rejects.toThrow("No SLO changes");
   });
 
+  it("rejects a concurrent apply the Helm revision cannot show, by the stored plan's hash", async () => {
+    // The case this whole change is about: an apply that rewrites plan values advances the
+    // generation and leaves the Helm revision alone, so the status comparison sees nothing.
+    const current = snapshot();
+    const { expected } = sloChange(current, null);
+    vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
+    const diff = vi.spyOn(deployApi, "diff")
+      .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    const stored = vi.spyOn(api, "releasePlan").mockResolvedValue({ ...current.plan, hash: "someone-else" });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    expect(diff).not.toHaveBeenCalled();
+    stored.mockResolvedValue(current.plan);
+    await expect(previewSLO(current, null)).resolves.toHaveProperty("diff.revision", 7);
+  });
+
   it("rejects a release that moved under the open editor, and reads that from status alone", async () => {
     const current = snapshot();
     current.status = { ...current.status, uid: "u1" };
@@ -171,6 +190,7 @@ describe("SLO upgrades", () => {
     vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
     const diff = vi.spyOn(deployApi, "diff")
       .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     const live = vi.spyOn(api, "status").mockResolvedValue({ ...current.status, revision: 4 });
     await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
     expect(diff).not.toHaveBeenCalled();

@@ -2,7 +2,7 @@ import { gpuProductsOf } from "@swiss/lib/affinity";
 import { api, deployApi, type Plan, type PlanRequest, type SLOConfig, type SLOEdit } from "@swiss/lib/api";
 import { extraSpec, record, replicaSpec } from "../replicaBounds";
 import { mergeValues, valuesYaml, type Values } from "./override-yaml";
-import { matchesUpgradeDiff, releaseMoved, samePlanBaseline } from "./plan-composition";
+import { matchesUpgradeDiff, releaseMoved, samePlanBaseline, storedPlanChanged } from "./plan-composition";
 import { planValues } from "./recovery";
 
 const fields = ["minimumDeployment", "maximumDeployment", "priority", "ttft", "otps"] as const;
@@ -91,7 +91,8 @@ export async function previewSLO(snapshot: Snapshot, edit: SLOEdit | null) {
   if (!plan.hash || !samePlanBaseline(expected, plan, () => {}))
     throw new Error("The composed plan differs outside the requested SLO change. Review it in Upgrade.");
   const { namespace, name } = snapshot.plan.release;
-  if (releaseMoved(status, await api.status(namespace, name)))
+  const [live, latest] = await Promise.all([api.status(namespace, name), api.releasePlan(namespace, name)]);
+  if (releaseMoved(status, live) || storedPlanChanged(snapshot.plan.hash, latest.hash))
     throw new Error("Release changed. Reopen the SLO editor.");
   const diff = await deployApi.diff({ planHash: plan.hash });
   if (!matchesUpgradeDiff(plan, diff))
