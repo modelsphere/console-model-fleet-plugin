@@ -122,7 +122,7 @@ export function OverrideYamlButton({ value, onChange, source, disabled, onOpenCh
       <Button type="button" variant="outline" disabled={disabled} onClick={edit}>
         <Pencil className="size-3.5" />
         {t("deploy.overrides.editYaml")}
-        {!!paths?.length && <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{paths.length}</Badge>}
+        {!!paths?.length && <Badge variant="secondary" className="h-4 px-1.5 fleet:text-[10px]">{paths.length}</Badge>}
       </Button>
       {mode && <OverrideDialog editing={mode === "edit"} onEdit={edit} value={value} source={source} onClose={close} onSave={(edits) => (onChange(edits), close())} />}
     </>
@@ -252,7 +252,7 @@ function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
-        className="flex h-[85vh] max-h-[calc(100vh-2rem)] w-[min(92vw,80rem)] max-w-[calc(100vw-2rem)] flex-col sm:max-w-[calc(100vw-2rem)]"
+        className="fleet-override-yaml-dialog"
         style={size && { width: size.w, height: size.h }}
       >
         <DialogHeader>
@@ -265,23 +265,23 @@ function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
         <KeySearch search={query => searchKeys(view.keys, query)} onJump={key => view.jump(key.line)} />
 
         {/* In merge order: what the chart ships, what this deploy sets over it, the overrides as stored, and the result. */}
-        <Tabs value={tab} onValueChange={(v) => switchTab(v as Tab)} className="min-h-0 min-w-0 flex-1 gap-2">
+        <Tabs value={tab} onValueChange={(v) => switchTab(v as Tab)} className="fleet:min-h-0 fleet:min-w-0 fleet:flex-1 fleet:gap-2">
           <div className="flex items-center gap-2">
             <TabsList>
               <TabsTrigger value="defaults" className="text-muted-foreground hover:text-foreground data-active:text-primary">
                 <Lock className="size-3 opacity-60" />
                 {o("chart")}
-                <Badge variant="secondary" className="h-4 px-1.5 text-[10px] text-muted-foreground">{o("readOnly")}</Badge>
+                <Badge variant="secondary" className="h-4 px-1.5 fleet:text-[10px] text-muted-foreground">{o("readOnly")}</Badge>
               </TabsTrigger>
               <TabsTrigger value="overrides" className="text-muted-foreground hover:text-foreground data-active:text-primary">
                 <Lock className="size-3 opacity-60" />
                 {o("swiss")}
-                <Badge variant="secondary" className="h-4 px-1.5 text-[10px] text-muted-foreground">{o("readOnly")}</Badge>
+                <Badge variant="secondary" className="h-4 px-1.5 fleet:text-[10px] text-muted-foreground">{o("readOnly")}</Badge>
               </TabsTrigger>
               {(editing || !source) && <TabsTrigger value="edit">{!editing && <Lock className="size-3" />}{o("edit")}</TabsTrigger>}
-              <TabsTrigger value="final" className="text-primary hover:text-foreground data-active:text-primary dark:text-muted-foreground dark:hover:text-foreground dark:data-active:text-primary">
+              <TabsTrigger value="final" className="text-primary hover:text-foreground data-active:text-primary fleet:dark:text-muted-foreground fleet:dark:hover:text-foreground fleet:dark:data-active:text-primary">
                 {o("final")}
-                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{o(editing ? "recommended" : "readOnly")}</Badge>
+                <Badge variant="secondary" className="h-4 px-1.5 fleet:text-[10px]">{o(editing ? "recommended" : "readOnly")}</Badge>
               </TabsTrigger>
             </TabsList>
             {source && (
@@ -298,7 +298,7 @@ function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
                   <span>{o("chartHint")}</span>
                 </p>
                 <div ref={defaultsBox} className={TAB}>
-                  <ReadOnlyYaml language="yaml" lineNumbers value={loaded.values.defaults} downloadName="values.yaml" maxHeight="100%" className="min-h-0 flex-1 opacity-90" />
+                  <ReadOnlyYaml language="yaml" lineNumbers value={loaded.values.defaults} downloadName="values.yaml" maxHeight="100%" className="fleet:min-h-0 fleet:flex-1 opacity-90" />
                 </div>
               </>
             ) : (
@@ -313,7 +313,7 @@ function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
                   <span>{o("swissHint")}</span>
                 </p>
                 <div ref={overridesBox} className={TAB}>
-                  <ReadOnlyYaml language="yaml" lineNumbers value={loaded.overrides} downloadName="overrides.yaml" maxHeight="100%" className="min-h-0 flex-1 opacity-90" />
+                  <ReadOnlyYaml language="yaml" lineNumbers value={loaded.overrides} downloadName="overrides.yaml" maxHeight="100%" className="fleet:min-h-0 fleet:flex-1 opacity-90" />
                 </div>
               </>
             ) : (
@@ -325,13 +325,13 @@ function OverrideDialog({ editing, onEdit, value, source, onClose, onSave }: {
               <TriangleAlert className="size-3.5 shrink-0" />
               <span>{o(editing ? "editHint" : "warning")}</span>
             </p>
-            <YamlTextarea ref={editEditor} aria-label={o("edit")} invalid={tab === "edit" && !!read.error} value={draft} onChange={editing ? setDraft : undefined} className="min-h-0 flex-1" />
+            <YamlTextarea ref={editEditor} aria-label={o("edit")} invalid={tab === "edit" && !!read.error} value={draft} onChange={editing ? setDraft : undefined} className="fleet:min-h-0 fleet:flex-1" />
           </TabsContent>
           <TabsContent value="final" className={TAB}>
             {loaded ? (
               <>
                 <p className="text-xs text-muted-foreground">{o(editing ? "finalHint" : "warning")}</p>
-                <YamlTextarea ref={finalEditor} aria-label={o("final")} invalid={onFinal && !!read.error} value={final} onChange={editing ? setText : undefined} className="min-h-0 flex-1" />
+                <YamlTextarea ref={finalEditor} aria-label={o("final")} invalid={onFinal && !!read.error} value={final} onChange={editing ? setText : undefined} className="fleet:min-h-0 fleet:flex-1" />
               </>
             ) : (
               <NotLoaded text={o(source?.loading ? "loading" : "notLoaded")} />
@@ -370,7 +370,7 @@ function NotLoaded({ text }: { text: string }) {
   return <div className="flex min-h-0 flex-1 items-center justify-center rounded-md border border-dashed p-6 text-sm text-muted-foreground">{text}</div>;
 }
 
-const TAB = "flex min-h-0 flex-1 flex-col gap-1.5";
+const TAB = "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-1.5";
 
 // Its props do not change while the editor is typed in, so it is not redrawn.
 const ReadOnlyYaml = memo(CodeBlock);
@@ -408,7 +408,7 @@ function ResizeHandle({ onResize }: { onResize: (size: Size) => void }) {
   return (
     <div
       aria-hidden
-      className="absolute right-0.5 bottom-0.5 size-4 cursor-se-resize touch-none text-muted-foreground"
+      className="fleet-override-yaml-resize text-muted-foreground"
       onPointerDown={(e) => {
         const box = e.currentTarget.parentElement!.getBoundingClientRect();
         start.current = { x: e.clientX, y: e.clientY, w: box.width, h: box.height };

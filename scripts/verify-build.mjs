@@ -47,6 +47,8 @@ for (const [candidate, declaration] of overviewLayoutRules) {
   assert.match(css.match(pattern)?.[1] ?? '', declaration, `overview CSS missing ${candidate}`);
 }
 assert.ok(css.includes(await readFile('src/creation.css', 'utf8')));
+assert.match(css, /\.fleet-override-yaml-dialog\s*\{[^}]*height:\s*85vh[^}]*max-height:\s*calc\(100vh - 2rem\)[^}]*width:\s*min\(92vw,\s*80rem\)[^}]*max-width:\s*calc\(100vw - 2rem\)/, '.fleet-override-yaml-dialog must own viewport-capped dimensions');
+assert.match(css, /\.fleet-override-yaml-resize\s*\{[^}]*cursor:\s*se-resize/, '.fleet-override-yaml-resize must style the dialog resize handle');
 assert.doesNotMatch(css, /\.fleet-member-editor\s*>\s*div\s*\{/, 'height:100% must not apply to non-editor banners inside .fleet-member-editor');
 assert.match(css, /\.fleet-member-editor-instance\s*>\s*div\s*\{[^}]*height:\s*100%/, '.fleet-member-editor-instance > div must retain full height');
 
