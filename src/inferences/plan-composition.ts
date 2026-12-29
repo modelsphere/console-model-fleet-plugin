@@ -18,10 +18,15 @@ export function matchesUpgradeDiff(plan: Plan, diff: DiffResult) {
 // advances the generation and leaves the Helm revision where it was. Comparing
 // them then rejects every save, with no way back: a generation cannot be lowered,
 // and each later apply advances both counters and preserves the gap.
+// Not knowing is not the same as knowing it stayed: a status that cannot be read -- the query
+// erroring, or not having answered yet -- leaves the guard with nothing to compare, and
+// answering "unchanged" there would skip it silently. Such a case reports moved, so the caller
+// stops and the user reopens against a status that can be read.
 export function releaseMoved(frozen: Pick<ReleaseStatus, "revision" | "uid"> | undefined,
                              live: Pick<ReleaseStatus, "revision" | "uid"> | undefined) {
-  if (!frozen || !live) return false;
+  if (!frozen || !live) return true;
   if (frozen.uid && live.uid && frozen.uid !== live.uid) return true;
+  if (!Number.isSafeInteger(frozen.revision) || !Number.isSafeInteger(live.revision)) return true;
   return frozen.revision !== live.revision;
 }
 

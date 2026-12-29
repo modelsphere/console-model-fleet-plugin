@@ -62,9 +62,9 @@ export type RecoveryError = "chart" | "cart" | "route" | "model" | "timeout" | "
 
 // A catalog variant states which charts a recipe permits, as a range such as ">=0.7.1".
 // Which chart that resolves to is settled when the server composes a plan, so before then
-// there is no version to read -- and unknown is not the same as unsupported. Callers holding
-// a composed plan get a verdict; a caller validating live, with only the variant in hand,
-// gets "unknown" and must not block on it.
+// there is no version to read -- and an unreadable version is not the same as an unsupported
+// one. A chart that is neither sglang nor vllm is still "no" whatever its version says,
+// because recovery has no support there to wait for; only the version is left undecided.
 function chartSupport(chart: Plan["chart"]): "yes" | "no" | "unknown" {
   const minimum = chart.name === "sglang" ? [0, 8, 11] : chart.name === "vllm" ? [0, 8, 9] : undefined;
   if (!minimum) return "no";

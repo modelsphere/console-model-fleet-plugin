@@ -40,8 +40,13 @@ describe("releaseMoved", () => {
     expect(releaseMoved(status({ uid: "a" }), status())).toBe(false);
   });
 
-  it("does not block when either side is unknown", () => {
-    expect(releaseMoved(undefined, status())).toBe(false);
-    expect(releaseMoved(status(), undefined)).toBe(false);
+  it("reports moved when a status cannot be read, rather than passing the guard", () => {
+    // The live query can be between answers or erroring. Folding that into "unchanged" is
+    // what removes the guard without saying so.
+    expect(releaseMoved(undefined, status())).toBe(true);
+    expect(releaseMoved(status(), undefined)).toBe(true);
+    expect(releaseMoved({ revision: undefined } as never, status())).toBe(true);
+    expect(releaseMoved(status(), { revision: undefined } as never)).toBe(true);
+    expect(releaseMoved({ revision: 1.5 } as never, { revision: 1.5 } as never)).toBe(true);
   });
 });
