@@ -111,21 +111,25 @@ describe("SLO upgrades", () => {
     expect(current.plan).toEqual(original);
   });
 
-  it.each([null, { highPriority: true }])("reviews before applying with the exact revision for %j", async edit => {
+  // revision 7 against a status revision of 3: swiss's lock counter and the Helm revision
+  // part company as soon as an apply rewrites plan layers without changing the manifest.
+  it.each([null, { highPriority: true }])("applies with the diff's lock, not the status revision, for %j", async edit => {
     const current = snapshot();
     const { expected } = sloChange(current, edit);
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
     vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
-    vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 3, output: "+ SLO" });
+    vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "+ SLO" });
     const apply = vi.spyOn(deployApi, "apply").mockResolvedValue({ planHash: "new", release: "m", revision: 4, status: "deployed", output: "" });
     const review = await previewSLO(current, edit);
     expect(deployApi.diff).toHaveBeenCalledWith({ planHash: "new" });
     expect(apply).not.toHaveBeenCalled();
     await applySLO(review);
-    expect(apply).toHaveBeenCalledWith("new", 3, edit ? "Update SLO" : "Reset SLO");
+    expect(apply).toHaveBeenCalledWith("new", 7, edit ? "Update SLO" : "Reset SLO");
   });
 
   it("allows an index refresh only with an unchanged pinned recipe", async () => {
     const current = snapshot();
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
     current.plan.source = { ...current.plan.source, ref: "old-index", digest: "same" };
     const { expected } = sloChange(current, null);
     const refreshed = { ...expected, hash: "new", source: { ...expected.source, ref: "new-index" } };
@@ -137,9 +141,10 @@ describe("SLO upgrades", () => {
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
   });
 
-  it("rejects unrelated plan changes, stale revisions and no-op diffs", async () => {
+  it("rejects unrelated plan changes, unusable locks and no-op diffs", async () => {
     const current = snapshot();
     const { expected } = sloChange(current, null);
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
     const compose = vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, profile: "other" });
     const diff = vi.spyOn(deployApi, "diff");
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
@@ -147,12 +152,31 @@ describe("SLO upgrades", () => {
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
     expect(diff).not.toHaveBeenCalled();
     compose.mockResolvedValue({ ...expected, hash: "new" });
-    const result = { planHash: "new", changed: true, exists: true, revision: 4, output: "" };
-    diff.mockResolvedValue(result);
-    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    const result = { planHash: "new", changed: true, exists: true, revision: 7, output: "" };
+    // Zero is swiss opting out of locking, so there is nothing to apply against.
     diff.mockResolvedValue({ ...result, revision: 0 });
-    await expect(previewSLO({ ...current, status: { ...current.status, revision: 0 } }, null)).rejects.toThrow("Release changed");
-    diff.mockResolvedValue({ ...result, revision: 3, changed: false });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, planHash: "other" });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, exists: false });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, changed: false });
     await expect(previewSLO(current, null)).rejects.toThrow("No SLO changes");
+  });
+
+  it("rejects a release that moved under the open editor, and reads that from status alone", async () => {
+    const current = snapshot();
+    current.status = { ...current.status, uid: "u1" };
+    const { expected } = sloChange(current, null);
+    vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
+    const diff = vi.spyOn(deployApi, "diff")
+      .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    const live = vi.spyOn(api, "status").mockResolvedValue({ ...current.status, revision: 4 });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    expect(diff).not.toHaveBeenCalled();
+    live.mockResolvedValue({ ...current.status, uid: "u2" });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    live.mockResolvedValue(current.status);
+    await expect(previewSLO(current, null)).resolves.toHaveProperty("diff.revision", 7);
   });
 });

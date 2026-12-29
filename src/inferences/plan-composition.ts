@@ -1,9 +1,28 @@
-import type { DiffResult, Plan, PlanRequest } from "@swiss/lib/api";
+import type { DiffResult, Plan, PlanRequest, ReleaseStatus } from "@swiss/lib/api";
 
-// Swiss treats revision zero as an opt-out from optimistic locking.
-export function matchesUpgradeDiff(plan: Plan, diff: DiffResult, revision: number | undefined) {
+// The diff carries the optimistic lock that apply sends back as expectRevision.
+// Swiss treats revision zero as an opt-out from locking, so a diff offering zero
+// is not something to apply against.
+export function matchesUpgradeDiff(plan: Plan, diff: DiffResult) {
   return !!plan.hash && diff.planHash === plan.hash && diff.exists === true &&
-    Number.isSafeInteger(diff.revision) && diff.revision > 0 && diff.revision === revision;
+    Number.isSafeInteger(diff.revision) && diff.revision > 0;
+}
+
+// Whether the release moved under a form that froze its status when it opened.
+//
+// Both sides must come from api.status(). The diff's revision is swiss's own lock
+// counter and tracks the LLMService generation, while status reports the Helm
+// revision; the two advance together only while every apply changes the rendered
+// manifest. An apply that rewrites plan layers alone -- moving a value between
+// layers, or recording in the plan an SLO the deployed CR already carries --
+// advances the generation and leaves the Helm revision where it was. Comparing
+// them then rejects every save, with no way back: a generation cannot be lowered,
+// and each later apply advances both counters and preserves the gap.
+export function releaseMoved(frozen: Pick<ReleaseStatus, "revision" | "uid"> | undefined,
+                             live: Pick<ReleaseStatus, "revision" | "uid"> | undefined) {
+  if (!frozen || !live) return false;
+  if (frozen.uid && live.uid && frozen.uid !== live.uid) return true;
+  return frozen.revision !== live.revision;
 }
 
 export function requestFromPlan(request: PlanRequest, plan: Plan, overrides: Record<string, unknown>, catalog?: string): PlanRequest {

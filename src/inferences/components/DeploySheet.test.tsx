@@ -141,12 +141,15 @@ describe("DeploySheet max_body_size", () => {
   }, 15_000);
 });
 
+// The diff's revision is swiss's lock, not the Helm revision status reports, so a value of
+// its own is expected rather than a reason to refuse; only an unusable lock is.
 it.each([
-  [true, 4, "proposed", false],
-  [false, 0, "proposed", false],
+  [true, 4, "proposed", true],
+  [true, 0, "proposed", false],
+  [false, 3, "proposed", false],
   [true, 3, "wrong-plan", false],
   [true, 3, "proposed", true],
-] as const)("gates upgrades on the opening revision and proposed plan (exists=%s, revision=%s, hash=%s)", async (exists, revision, planHash, accepted) => {
+] as const)("gates upgrades on a usable lock and the proposed plan (exists=%s, revision=%s, hash=%s)", async (exists, revision, planHash, accepted) => {
   vi.spyOn(api, "releasePlan").mockResolvedValue(samplePlan);
   vi.spyOn(api, "status").mockResolvedValue({ exists: true, revision: 3, backend: "helm" } as never);
   vi.spyOn(api, "objects").mockResolvedValue({ objects: [] } as never);
