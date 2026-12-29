@@ -47,6 +47,12 @@ for (const [candidate, declaration] of overviewLayoutRules) {
   assert.match(css.match(pattern)?.[1] ?? '', declaration, `overview CSS missing ${candidate}`);
 }
 assert.ok(css.includes(await readFile('src/creation.css', 'utf8')));
+assert.match(css, /\.fleet-toast-viewport\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*60/, '.fleet-toast-viewport must stay fixed above Console header and Sheet overlays');
+for (const candidate of ['fleet:border-destructive/30', 'fleet:border-success/30', 'fleet:-m-1']) {
+  assert.ok(candidates.includes(candidate), candidate);
+  const selector = `.${candidate.replace(/[^a-zA-Z0-9_-]/g, char => `\\${char}`)}`;
+  assert.ok(css.includes(selector), `toast CSS missing ${candidate}`);
+}
 assert.doesNotMatch(css, /\.fleet-member-editor\s*>\s*div\s*\{/, 'height:100% must not apply to non-editor banners inside .fleet-member-editor');
 assert.match(css, /\.fleet-member-editor-instance\s*>\s*div\s*\{[^}]*height:\s*100%/, '.fleet-member-editor-instance > div must retain full height');
 

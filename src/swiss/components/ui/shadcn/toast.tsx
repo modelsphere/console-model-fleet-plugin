@@ -100,7 +100,7 @@ function Viewport({
 }) {
   if (items.length === 0) return null;
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-4 z-[60] flex flex-col items-center gap-2 px-4">
+    <div className="fleet-toast-viewport">
       {items.map((t) => {
         const bad = t.kind === "error";
         // The same mark ErrorState uses, so a failure reads the same whether it
@@ -116,7 +116,7 @@ function Viewport({
             className={cn(
               "pointer-events-auto flex w-full max-w-md items-start gap-2.5 rounded-lg border p-3",
               "bg-card text-sm text-card-foreground shadow-lg",
-              bad ? "border-destructive/30" : "border-success/30",
+              bad ? "fleet:border-destructive/30" : "fleet:border-success/30",
             )}
           >
             <Icon className={cn("mt-0.5 size-4 shrink-0", bad ? "text-destructive" : "text-success")} />
@@ -124,7 +124,7 @@ function Viewport({
             <button
               type="button"
               aria-label="Dismiss"
-              className="-m-1 shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="fleet:-m-1 shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() => onDismiss(t.id)}
             >
               <X className="size-4" />
