@@ -87,14 +87,6 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
 // Portalled and fixed, so a card with its own overflow or stacking context
 // cannot clip or bury it. Above the hover hints, which sit at z-50.
-//
-// The depth is an inline style rather than a utility class. A plugin only gets the classes
-// the host's stylesheet happens to emit, and an arbitrary value it never uses itself is not
-// among them: measured in the console, `z-[60]` computes to `auto` while `z-20`, `z-50` and
-// `z-60` resolve. A toast left at `auto` is painted below the shell header, which sits at
-// z-index 45 -- so the message existed in the DOM and was never visible, which reads as a
-// button that did nothing. Equal depth to the host's own topmost layer is enough: the portal
-// appends to the end of the body, so a tie resolves in the toast's favour.
 function Viewport({
   items,
   onDismiss,
@@ -108,7 +100,7 @@ function Viewport({
 }) {
   if (items.length === 0) return null;
   return (
-    <div style={{ zIndex: 60 }} className="pointer-events-none fixed inset-x-0 top-4 flex flex-col items-center gap-2 px-4">
+    <div className="pointer-events-none fixed inset-x-0 top-4 z-[60] flex flex-col items-center gap-2 px-4">
       {items.map((t) => {
         const bad = t.kind === "error";
         // The same mark ErrorState uses, so a failure reads the same whether it
