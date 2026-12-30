@@ -8,20 +8,6 @@ export function matchesUpgradeDiff(plan: Plan, diff: DiffResult) {
     Number.isSafeInteger(diff.revision) && diff.revision > 0;
 }
 
-// Whether the release moved under a form that froze its status when it opened.
-//
-// Both sides must come from api.status(). The diff's revision is swiss's own lock
-// counter and tracks the LLMService generation, while status reports the Helm
-// revision; the two advance together only while every apply changes the rendered
-// manifest. An apply that rewrites plan layers alone -- moving a value between
-// layers, or recording in the plan an SLO the deployed CR already carries --
-// advances the generation and leaves the Helm revision where it was. Comparing
-// them then rejects every save, with no way back: a generation cannot be lowered,
-// and each later apply advances both counters and preserves the gap.
-// Not knowing is not the same as knowing it stayed: a status that cannot be read -- the query
-// erroring, or not having answered yet -- leaves the guard with nothing to compare, and
-// answering "unchanged" there would skip it silently. Such a case reports moved, so the caller
-// stops and the user reopens against a status that can be read.
 // Whether the stored plan changed under a form that froze its hash.
 //
 // The hash covers what a release composes to, so a concurrent apply that changes any effective
@@ -37,6 +23,23 @@ export function storedPlanChanged(frozen: string | undefined, live: string | und
   return frozen !== live;
 }
 
+// Whether the release moved under a form that froze its status when it opened.
+//
+// Both sides must come from api.status(). The diff's revision is swiss's own lock
+// counter and tracks the LLMService generation, while status reports the Helm
+// revision; the two advance together only while every apply changes the rendered
+// manifest. An apply that rewrites plan layers alone -- moving a value between
+// layers, or recording in the plan an SLO the deployed CR already carries --
+// advances the generation and leaves the Helm revision where it was. Comparing
+// them then rejects every save, with no way back: a generation cannot be lowered,
+// and each later apply advances both counters and preserves the gap.
+//
+// uid is read alongside the revision, so a release deleted and reinstalled onto the same
+// revision still reads as moved. Not knowing is not the same as knowing it stayed: a status
+// that cannot be read -- the query erroring, or not having answered yet -- leaves the guard
+// with nothing to compare, and answering "unchanged" there would skip it silently. Such a
+// case reports moved, so the caller stops and the user reopens against a status that can
+// be read.
 export function releaseMoved(frozen: Pick<ReleaseStatus, "revision" | "uid"> | undefined,
                              live: Pick<ReleaseStatus, "revision" | "uid"> | undefined) {
   if (!frozen || !live) return true;
