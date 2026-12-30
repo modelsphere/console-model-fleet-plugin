@@ -99,12 +99,20 @@ export async function previewSLO(snapshot: Snapshot, edit: SLOEdit | null) {
     expected.layers.form = { ...record(expected.layers.form), serviceId: derivedServiceId };
   if (!plan.hash || !samePlanBaseline(expected, plan, () => {}))
     throw new Error("The composed plan differs outside the requested SLO change. Review it in Upgrade.");
+  // The diff is read first, then the release is read again, so that every interval is
+  // covered by one check or the other. Reading the release before the diff leaves the
+  // gap between them uncovered: a concurrent save lands there, these reads still hold
+  // the state they opened on, and the diff comes back carrying the lock for the save
+  // that just happened -- a lock matchesUpgradeDiff accepts, since it no longer
+  // compares against a frozen revision. applySLO would then submit a plan composed
+  // before that save, with a lock valid after it, and undo it. Reading afterwards puts
+  // the gap behind the checks, and expectRevision guards what follows. DeploySheet's
+  // dry run is ordered the same way.
+  const diff = await deployApi.diff({ planHash: plan.hash });
   const { namespace, name } = snapshot.plan.release;
   const [live, latest] = await Promise.all([api.status(namespace, name), api.releasePlan(namespace, name)]);
-  if (releaseMoved(status, live) || storedPlanChanged(snapshot.plan.hash, latest.hash))
-    throw new Error("Release changed. Reopen the SLO editor.");
-  const diff = await deployApi.diff({ planHash: plan.hash });
-  if (!matchesUpgradeDiff(plan, diff))
+  if (!matchesUpgradeDiff(plan, diff) || releaseMoved(status, live) ||
+      storedPlanChanged(snapshot.plan.hash, latest.hash))
     throw new Error("Release changed. Reopen the SLO editor.");
   if (!diff.changed) throw new Error("No SLO changes to apply.");
   return { plan, diff, reset: !edit };

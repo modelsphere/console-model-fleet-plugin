@@ -202,12 +202,11 @@ describe("SLO upgrades", () => {
     const current = snapshot();
     const { expected } = sloChange(current, null);
     vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
-    const diff = vi.spyOn(deployApi, "diff")
+    vi.spyOn(deployApi, "diff")
       .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
     vi.spyOn(api, "status").mockResolvedValue(current.status);
     const stored = vi.spyOn(api, "releasePlan").mockResolvedValue({ ...current.plan, hash: "someone-else" });
     await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
-    expect(diff).not.toHaveBeenCalled();
     stored.mockResolvedValue(current.plan);
     await expect(previewSLO(current, null)).resolves.toHaveProperty("diff.revision", 7);
   });
@@ -217,15 +216,33 @@ describe("SLO upgrades", () => {
     current.status = { ...current.status, uid: "u1" };
     const { expected } = sloChange(current, null);
     vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
-    const diff = vi.spyOn(deployApi, "diff")
+    vi.spyOn(deployApi, "diff")
       .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
     vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     const live = vi.spyOn(api, "status").mockResolvedValue({ ...current.status, revision: 4 });
     await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
-    expect(diff).not.toHaveBeenCalled();
     live.mockResolvedValue({ ...current.status, uid: "u2" });
     await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
     live.mockResolvedValue(current.status);
     await expect(previewSLO(current, null)).resolves.toHaveProperty("diff.revision", 7);
+  });
+  // The reads have to come after the diff. Before it, the interval between them is covered
+  // by nothing: the reads still hold the state the editor opened on, and swiss answers the
+  // diff with our plan hash and the lock belonging to the save that just landed -- a pair
+  // matchesUpgradeDiff accepts on its own, since it no longer compares a frozen revision.
+  // applySLO would submit a plan composed before that save under a lock valid after it.
+  it("rejects a save when the release moves while the diff is in flight", async () => {
+    const current = snapshot();
+    const { expected } = sloChange(current, null);
+    vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
+    const live = vi.spyOn(api, "status").mockResolvedValue(current.status);
+    const stored = vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
+    const diff = vi.spyOn(deployApi, "diff").mockImplementation(async () => {
+      live.mockResolvedValue({ ...current.status, revision: 4 });
+      stored.mockResolvedValue({ ...current.plan, hash: "someone-else" });
+      return { planHash: "new", changed: true, exists: true, revision: 4, output: "" };
+    });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    expect(diff).toHaveBeenCalled();
   });
 });
