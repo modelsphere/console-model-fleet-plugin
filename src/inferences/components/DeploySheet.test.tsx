@@ -166,3 +166,32 @@ it.each([
     expect([en.slo.stale, zh.slo.stale].some(msg => document.body.textContent?.includes(msg))).toBe(!accepted);
   });
 });
+
+// The sheet's status query has no refetch interval, and InferenceDetail stops polling status
+// while the sheet is open, so its cached value stays the snapshot that seeded upgradeBase.
+// Reading the move from that cache compares the frozen status with itself and never reports
+// one; the dry run has to ask for the status it is about to compare.
+it("reads the status again at dry run, so a release that moved under the open sheet is caught", async () => {
+  let revision = 3;
+  const statusSpy = vi.spyOn(api, "status")
+    .mockImplementation(async () => ({ exists: true, revision, backend: "helm" }) as never);
+  vi.spyOn(api, "releasePlan").mockResolvedValue(samplePlan);
+  vi.spyOn(api, "objects").mockResolvedValue({ objects: [] } as never);
+  vi.spyOn(deployApi, "plan").mockResolvedValue({ ...samplePlan, hash: "proposed" });
+  const diff = vi.spyOn(deployApi, "diff")
+    .mockResolvedValue({ planHash: "proposed", changed: true, output: "", revision: 9, exists: true });
+  await mountSheet(true);
+  // The release moves after the sheet froze its baseline. Nothing refetches the query.
+  const seeded = statusSpy.mock.calls.length;
+  revision = 5;
+  await act(async () => findButton([en.deploy.review.compose, zh.deploy.review.compose]).click());
+  await vi.waitFor(async () => {
+    await act(async () => { await Promise.resolve(); });
+    expect(diff).toHaveBeenCalled();
+    expect(statusSpy.mock.calls.length).toBeGreaterThan(seeded);
+    const action = [...document.querySelectorAll("button")].find(button =>
+      [en.deploy.review.apply, zh.deploy.review.apply].includes(button.textContent!.trim()));
+    expect(action?.disabled).toBe(true);
+    expect([en.slo.stale, zh.slo.stale].some(msg => document.body.textContent?.includes(msg))).toBe(true);
+  });
+});

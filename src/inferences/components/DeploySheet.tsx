@@ -204,9 +204,17 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
       // revision against a frozen status revision reads two different counters as one, and
       // rejects every apply once they part. The plan hash is what catches a concurrent apply
       // that changed values without reaching the Helm revision.
-      const latest = upgrade ? await api.releasePlan(target.namespace, target.release) : undefined;
+      //
+      // Both sides are read now rather than taken from the live query. That query has no
+      // refetch interval, and InferenceDetail stops polling status while this sheet is open,
+      // so its cached value is the same snapshot that seeded upgradeBase: comparing against
+      // it would compare the frozen status with itself and never report a move.
+      const [liveStatus, latest] = upgrade
+        ? await Promise.all([api.status(target.namespace, target.release),
+                             api.releasePlan(target.namespace, target.release)])
+        : [undefined, undefined];
       if (upgrade && (pl.release.namespace !== target.namespace || pl.release.name !== target.release ||
-          !matchesUpgradeDiff(pl, diff) || releaseMoved(upgradeBase, live.data) ||
+          !matchesUpgradeDiff(pl, diff) || releaseMoved(upgradeBase, liveStatus) ||
           storedPlanChanged(upgradeBase?.planHash, latest?.hash))) throw new Error(t("slo.stale"));
       return diff;
     },
