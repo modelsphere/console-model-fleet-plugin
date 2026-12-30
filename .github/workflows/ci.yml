@@ -52,3 +52,72 @@ jobs:
             --api-versions modelsphere.dev/v1alpha1/Plugin \
             --api-versions iam.theriseunion.io/v1alpha1/ReverseProxy \
             --api-versions iam.theriseunion.io/v1alpha1/IAMRole >/dev/null
+      # Console shows the version from plugin.yaml, while publish.yml checks the release tag
+      # against Chart.yaml's appVersion. Nothing tied the two together, so plugin.yaml could --
+      # and did -- stay behind: a cluster running a newer chart reported the older version,
+      # which reads as "the upgrade did not take". tests/plugin-version.test.mjs asserts the
+      # same thing for anyone running the suite; this repeats it here because it needs no
+      # dependencies, so it still holds if the node job cannot install.
+      - name: Plugin and chart carry one version
+        run: |
+          set -eu
+          chart=$(sed -n 's/^version: *//p' Chart.yaml | head -1 | tr -d '"')
+          app=$(sed -n 's/^appVersion: *//p' Chart.yaml | head -1 | tr -d '"')
+          plugin=$(sed -n 's/^version: *//p' plugin.yaml | head -1 | tr -d '"')
+          echo "Chart.yaml version=$chart appVersion=$app, plugin.yaml version=$plugin"
+          test -n "$chart" || { echo "::error::no version in Chart.yaml"; exit 1; }
+          test -n "$plugin" || { echo "::error::no version in plugin.yaml"; exit 1; }
+          [ "$app" = "$chart" ] || { echo "::error::Chart.yaml appVersion $app does not match version $chart"; exit 1; }
+          [ "$plugin" = "$chart" ] || { echo "::error::plugin.yaml version $plugin does not match Chart.yaml version $chart"; exit 1; }
+
+  # The frontend is shipped in the chart, so its tests decide what reaches a console. They had
+  # no job here: ci only built the Go backend and templated the chart, which meant every
+  # TypeScript test in the repo ran on developer machines and nowhere else.
+  #
+  # The plugin links @modelsphere/plugin-sdk and @modelsphere/ui from a sibling checkout of
+  # modelsphere/console (public), so that repo is checked out alongside and the SDK is built
+  # before install -- its dist/ is not committed. This couples the job to console's main
+  # branch: a break there turns this red. That is the dependency the package.json already
+  # declares, made visible rather than only felt at release time.
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: plugin
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: modelsphere/console
+          ref: main
+          persist-credentials: false
+          path: console
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+      - name: Build the linked plugin SDK
+        working-directory: console/web/packages/plugin-sdk
+        run: |
+          set -eu
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run build
+      - name: Install
+        working-directory: plugin
+        run: npm ci --no-audit --no-fund
+      # No typecheck step: `npm run typecheck` reports four errors that predate this job
+      # (three implicit `any`, one ConsoleRuntime member the linked SDK has moved on from).
+      # Adding it here would fail every PR for reasons none of them introduced; clearing
+      # them is its own change, and then this job should gain the step.
+      - name: Test
+        working-directory: plugin
+        run: npm test
+      # verify:build reads frontend/metafile-iife.json, which is a build output and not
+      # committed, so the bundle is rebuilt first. This checks the build still produces a
+      # bundle that takes react, react-router, react-query and the rest from the host's
+      # shims rather than bundling its own copies.
+      - name: Build and verify the bundle
+        working-directory: plugin
+        run: |
+          set -eu
+          npm run build
+          npm run verify:build

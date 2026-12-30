@@ -60,15 +60,21 @@ export function withRecovery(request: PlanRequest, settings: RecoverySettings): 
 
 export type RecoveryError = "chart" | "cart" | "route" | "model" | "timeout" | "engine" | "overridden";
 
-function supportedChart(chart: Plan["chart"]): boolean {
-  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(chart.version);
+// A catalog variant states which charts a recipe permits, as a range such as ">=0.7.1".
+// Which chart that resolves to is settled when the server composes a plan, so before then
+// there is no version to read -- and an unreadable version is not the same as an unsupported
+// one. A chart that is neither sglang nor vllm is still "no" whatever its version says,
+// because recovery has no support there to wait for; only the version is left undecided.
+function chartSupport(chart: Plan["chart"]): "yes" | "no" | "unknown" {
   const minimum = chart.name === "sglang" ? [0, 8, 11] : chart.name === "vllm" ? [0, 8, 9] : undefined;
-  if (!match || !minimum) return false;
+  if (!minimum) return "no";
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(chart.version);
+  if (!match) return "unknown";
   const version = match.slice(1).map(Number);
   for (let i = 0; i < 3; i++) {
-    if (version[i] !== minimum[i]) return version[i] > minimum[i];
+    if (version[i] !== minimum[i]) return version[i] > minimum[i] ? "yes" : "no";
   }
-  return true;
+  return "yes";
 }
 
 export function recoveryInputError(settings: RecoverySettings): "model" | "timeout" | undefined {
@@ -90,7 +96,7 @@ export function recoveryError(plan: Plan, expected?: RecoverySettings): Recovery
   const values = planValues(plan);
   const gateway = object(values.continuationGateway);
   const actual = recoverySettings(values);
-  if (actual.configured && !supportedChart(plan.chart)) return "chart";
+  if (actual.configured && chartSupport(plan.chart) === "no") return "chart";
   if (expected && !matchesRecovery(actual, expected)) return "overridden";
   if (gateway.enabled !== true) return;
   if (object(values.cart).enabled !== true) return "cart";

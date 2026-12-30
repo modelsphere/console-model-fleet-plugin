@@ -111,21 +111,27 @@ describe("SLO upgrades", () => {
     expect(current.plan).toEqual(original);
   });
 
-  it.each([null, { highPriority: true }])("reviews before applying with the exact revision for %j", async edit => {
+  // revision 7 against a status revision of 3: swiss's lock counter and the Helm revision
+  // part company as soon as an apply rewrites plan layers without changing the manifest.
+  it.each([null, { highPriority: true }])("applies with the diff's lock, not the status revision, for %j", async edit => {
     const current = snapshot();
     const { expected } = sloChange(current, edit);
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
-    vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 3, output: "+ SLO" });
+    vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "+ SLO" });
     const apply = vi.spyOn(deployApi, "apply").mockResolvedValue({ planHash: "new", release: "m", revision: 4, status: "deployed", output: "" });
     const review = await previewSLO(current, edit);
     expect(deployApi.diff).toHaveBeenCalledWith({ planHash: "new" });
     expect(apply).not.toHaveBeenCalled();
     await applySLO(review);
-    expect(apply).toHaveBeenCalledWith("new", 3, edit ? "Update SLO" : "Reset SLO");
+    expect(apply).toHaveBeenCalledWith("new", 7, edit ? "Update SLO" : "Reset SLO");
   });
 
   it("allows an index refresh only with an unchanged pinned recipe", async () => {
     const current = snapshot();
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     current.plan.source = { ...current.plan.source, ref: "old-index", digest: "same" };
     const { expected } = sloChange(current, null);
     const refreshed = { ...expected, hash: "new", source: { ...expected.source, ref: "new-index" } };
@@ -137,9 +143,40 @@ describe("SLO upgrades", () => {
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
   });
 
-  it("rejects unrelated plan changes, stale revisions and no-op diffs", async () => {
+  it("adopts a serviceId the server derived, and only one the editor never held", async () => {
+    // Swiss returns a derived serviceId in the form layer that the stored plan does not carry,
+    // so composing a release from its own layers does not come back as those layers. Without
+    // this, a release whose stored form layer lacks the key can never save its SLO.
+    const current = snapshot();
+    delete current.plan.layers.form.serviceId;
+    const { expected } = sloChange(current, null);
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
+    const compose = vi.spyOn(deployApi, "plan").mockResolvedValue({
+      ...expected, hash: "new",
+      layers: { ...expected.layers, form: { ...expected.layers.form, serviceId: "derived" } },
+    });
+    vi.spyOn(deployApi, "diff").mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    await expect(previewSLO(current, null)).resolves.toHaveProperty("plan.hash", "new");
+
+    // One the editor did hold is still compared: a different answer is a real difference.
+    const held = snapshot();
+    held.plan.layers.form.serviceId = "mine";
+    const composed = sloChange(held, null).expected;
+    vi.spyOn(api, "releasePlan").mockResolvedValue(held.plan);
+    vi.spyOn(api, "status").mockResolvedValue(held.status);
+    compose.mockResolvedValue({
+      ...composed, hash: "new",
+      layers: { ...composed.layers, form: { ...composed.layers.form, serviceId: "theirs" } },
+    });
+    await expect(previewSLO(held, null)).rejects.toThrow("outside");
+  });
+
+  it("rejects unrelated plan changes, unusable locks and no-op diffs", async () => {
     const current = snapshot();
     const { expected } = sloChange(current, null);
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
     const compose = vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, profile: "other" });
     const diff = vi.spyOn(deployApi, "diff");
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
@@ -147,12 +184,65 @@ describe("SLO upgrades", () => {
     await expect(previewSLO(current, null)).rejects.toThrow("outside");
     expect(diff).not.toHaveBeenCalled();
     compose.mockResolvedValue({ ...expected, hash: "new" });
-    const result = { planHash: "new", changed: true, exists: true, revision: 4, output: "" };
-    diff.mockResolvedValue(result);
-    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    const result = { planHash: "new", changed: true, exists: true, revision: 7, output: "" };
+    // Zero is swiss opting out of locking, so there is nothing to apply against.
     diff.mockResolvedValue({ ...result, revision: 0 });
-    await expect(previewSLO({ ...current, status: { ...current.status, revision: 0 } }, null)).rejects.toThrow("Release changed");
-    diff.mockResolvedValue({ ...result, revision: 3, changed: false });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, planHash: "other" });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, exists: false });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    diff.mockResolvedValue({ ...result, changed: false });
     await expect(previewSLO(current, null)).rejects.toThrow("No SLO changes");
+  });
+
+  it("rejects a concurrent apply the Helm revision cannot show, by the stored plan's hash", async () => {
+    // The case this whole change is about: an apply that rewrites plan values advances the
+    // generation and leaves the Helm revision alone, so the status comparison sees nothing.
+    const current = snapshot();
+    const { expected } = sloChange(current, null);
+    vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
+    vi.spyOn(deployApi, "diff")
+      .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    vi.spyOn(api, "status").mockResolvedValue(current.status);
+    const stored = vi.spyOn(api, "releasePlan").mockResolvedValue({ ...current.plan, hash: "someone-else" });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    stored.mockResolvedValue(current.plan);
+    await expect(previewSLO(current, null)).resolves.toHaveProperty("diff.revision", 7);
+  });
+
+  it("rejects a release that moved under the open editor, and reads that from status alone", async () => {
+    const current = snapshot();
+    current.status = { ...current.status, uid: "u1" };
+    const { expected } = sloChange(current, null);
+    vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
+    vi.spyOn(deployApi, "diff")
+      .mockResolvedValue({ planHash: "new", changed: true, exists: true, revision: 7, output: "" });
+    vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
+    const live = vi.spyOn(api, "status").mockResolvedValue({ ...current.status, revision: 4 });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    live.mockResolvedValue({ ...current.status, uid: "u2" });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    live.mockResolvedValue(current.status);
+    await expect(previewSLO(current, null)).resolves.toHaveProperty("diff.revision", 7);
+  });
+  // The reads have to come after the diff. Before it, the interval between them is covered
+  // by nothing: the reads still hold the state the editor opened on, and swiss answers the
+  // diff with our plan hash and the lock belonging to the save that just landed -- a pair
+  // matchesUpgradeDiff accepts on its own, since it no longer compares a frozen revision.
+  // applySLO would submit a plan composed before that save under a lock valid after it.
+  it("rejects a save when the release moves while the diff is in flight", async () => {
+    const current = snapshot();
+    const { expected } = sloChange(current, null);
+    vi.spyOn(deployApi, "plan").mockResolvedValue({ ...expected, hash: "new" });
+    const live = vi.spyOn(api, "status").mockResolvedValue(current.status);
+    const stored = vi.spyOn(api, "releasePlan").mockResolvedValue(current.plan);
+    const diff = vi.spyOn(deployApi, "diff").mockImplementation(async () => {
+      live.mockResolvedValue({ ...current.status, revision: 4 });
+      stored.mockResolvedValue({ ...current.plan, hash: "someone-else" });
+      return { planHash: "new", changed: true, exists: true, revision: 4, output: "" };
+    });
+    await expect(previewSLO(current, null)).rejects.toThrow("Release changed");
+    expect(diff).toHaveBeenCalled();
   });
 });

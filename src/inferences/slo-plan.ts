@@ -2,7 +2,7 @@ import { gpuProductsOf } from "@swiss/lib/affinity";
 import { api, deployApi, type Plan, type PlanRequest, type SLOConfig, type SLOEdit } from "@swiss/lib/api";
 import { extraSpec, record, replicaSpec } from "../replicaBounds";
 import { mergeValues, valuesYaml, type Values } from "./override-yaml";
-import { matchesUpgradeDiff, samePlanBaseline } from "./plan-composition";
+import { matchesUpgradeDiff, releaseMoved, samePlanBaseline, storedPlanChanged } from "./plan-composition";
 import { planValues } from "./recovery";
 
 const fields = ["minimumDeployment", "maximumDeployment", "priority", "ttft", "otps"] as const;
@@ -88,10 +88,31 @@ export async function previewSLO(snapshot: Snapshot, edit: SLOEdit | null) {
   // Only accept that difference when the pinned recipe digest still matches.
   if (expected.source.digest && expected.source.digest === plan.source.digest)
     expected.source = { ...expected.source, ref: plan.source.ref };
+  // Swiss derives serviceId and returns it in the form layer even when the stored plan does
+  // not carry it, so a plan composed from a release's own stored layers does not come back
+  // as those layers. The editor cannot send what it was never given, and cannot tell that
+  // key from a concurrent change, so a release whose stored form layer lacks it could never
+  // be saved. Adopt it only when the editor held none; one it did hold is still compared,
+  // and a server that answers with a different id still fails the baseline.
+  const derivedServiceId = record(plan.layers.form).serviceId;
+  if (derivedServiceId !== undefined && record(expected.layers.form).serviceId === undefined)
+    expected.layers.form = { ...record(expected.layers.form), serviceId: derivedServiceId };
   if (!plan.hash || !samePlanBaseline(expected, plan, () => {}))
     throw new Error("The composed plan differs outside the requested SLO change. Review it in Upgrade.");
+  // The diff is read first, then the release is read again, so that every interval is
+  // covered by one check or the other. Reading the release before the diff leaves the
+  // gap between them uncovered: a concurrent save lands there, these reads still hold
+  // the state they opened on, and the diff comes back carrying the lock for the save
+  // that just happened -- a lock matchesUpgradeDiff accepts, since it no longer
+  // compares against a frozen revision. applySLO would then submit a plan composed
+  // before that save, with a lock valid after it, and undo it. Reading afterwards puts
+  // the gap behind the checks, and expectRevision guards what follows. DeploySheet's
+  // dry run is ordered the same way.
   const diff = await deployApi.diff({ planHash: plan.hash });
-  if (!matchesUpgradeDiff(plan, diff, status.revision))
+  const { namespace, name } = snapshot.plan.release;
+  const [live, latest] = await Promise.all([api.status(namespace, name), api.releasePlan(namespace, name)]);
+  if (!matchesUpgradeDiff(plan, diff) || releaseMoved(status, live) ||
+      storedPlanChanged(snapshot.plan.hash, latest.hash))
     throw new Error("Release changed. Reopen the SLO editor.");
   if (!diff.changed) throw new Error("No SLO changes to apply.");
   return { plan, diff, reset: !edit };

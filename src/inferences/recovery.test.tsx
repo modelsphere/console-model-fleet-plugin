@@ -58,6 +58,20 @@ describe("generation recovery deployment", () => {
     expect(recoveryError(plan({ form: enabled }, { name, version }))).toBe(error);
   });
 
+  // A variant states a range; the chart in use is settled when the server composes. Nothing
+  // can be decided from the range, and the call sites that hold a composed plan check the
+  // version that will actually run, so an unreadable version must leave recovery usable.
+  it.each([
+    ["sglang", ">=0.7.1"], ["sglang", "^0.9.0"], ["vllm", ">=0.8.9 <1.0.0"],
+    ["sglang", "1.0.3-rc1"], ["sglang", ""],
+  ])("does not block %s on an unresolved chart version %s", (name, version) => {
+    expect(recoveryError(plan({ form: enabled }, { name, version }))).toBeUndefined();
+  });
+
+  it("still blocks a chart that has no recovery support at all", () => {
+    expect(recoveryError(plan({ form: enabled }, { name: "other", version: ">=0.7.1" }))).toBe("chart");
+  });
+
   it.each([
     [{ cart: { enabled: false } }, "cart"],
     [{ modelRoute: { enabled: false } }, "route"],
